@@ -210,7 +210,9 @@ class Scale:
                             tmpgitems.append(gitem)
                             gitem.setToolTip(hoverTexts[cindx])
 
-                if chorder.chordLevel == ChordLevel.ALL:
+                # No catalogued chord on this degree: the degree label is already drawn.
+                # An empty popup list has no [label, hover] entry for the dropdown.
+                if chorder.chordLevel == ChordLevel.ALL and popuplist:
                     gitem = drawText(self.scene, QPointF(xt, yt), popuplist, size=14, pen=pen)
                     self.graphicItems.append(gitem)
                     tmpgitems.append(gitem)
