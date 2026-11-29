@@ -14,7 +14,6 @@ from PyQt6.QtCore import Qt, QPointF, QLineF, QRectF
 from PyQt6.QtGui import QFont, QBrush, QPen, QPolygonF, QTransform
 from PyQt6.QtWidgets import QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsEllipseItem, \
     QGraphicsItem, QDialog, QListWidget, QVBoxLayout
-from poetry.console.commands import self
 
 logger = logging.getLogger(__name__)
 
