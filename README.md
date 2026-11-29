@@ -37,7 +37,7 @@ has no wheel for your Python. FluidSynth is optional; Scale Smithy can send
 MIDI to it when it is installed.
 
 ```commandline
-sudo dnf install alsa-lib-devel gcc python3-devel
+sudo dnf install alsa-lib-devel gcc-c++ python3-devel
 python3 -m venv ~/.venvs/scalesmithy
 source ~/.venvs/scalesmithy/bin/activate
 pip install git+https://github.com/KeithSBB/scalesmithy
