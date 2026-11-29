@@ -14,7 +14,7 @@ from enum import Enum
 from math import sin, cos, pi
 
 from PyQt6.QtCore import QSize, Qt, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF
-from PyQt6.QtGui import QAction, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
+from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
     QDialog, QDialogButtonBox, QVBoxLayout, QLabel, QRadioButton, \
@@ -548,10 +548,11 @@ class FindScaleDlg(QDialog):
         toplabel = QLabel('Enter the notes (starting with root) in capital letters \nseparated by spaces or commas.  Follow flats \nwith "b" and sharps with "#" Ex: C D# E Gb Bb ...')
         layout.addWidget(toplabel)
         hlayout1 = QHBoxLayout()
-        findbtn = QPushButton("Find")
-        findbtn.clicked.connect(self.find)
-        hlayout1.addWidget(findbtn)
+        self.findBtn = QPushButton("Find")
+        self.findBtn.clicked.connect(self.find)
+        hlayout1.addWidget(self.findBtn)
         self.noteEditBox = QLineEdit()
+        self.noteEditBox.textChanged.connect(self._inputChanged)
         hlayout1.addWidget(self.noteEditBox)
         layout.addLayout(hlayout1)
         hlayout2 = QHBoxLayout()
@@ -570,20 +571,35 @@ class FindScaleDlg(QDialog):
         hlayout4.addWidget(self.modelabel)
         layout.addLayout(hlayout4)
         hlayout5 = QHBoxLayout()
-        setscalebtn = QPushButton("Set to this scale")
-        setscalebtn.clicked.connect(self.accept)
-        hlayout5.addWidget(setscalebtn)
+        self.setScaleBtn = QPushButton("Set to this scale")
+        self.setScaleBtn.setEnabled(False)
+        self.setScaleBtn.clicked.connect(self.accept)
+        hlayout5.addWidget(self.setScaleBtn)
         exitbtn = QPushButton("Exit")
         exitbtn.clicked.connect(self.reject)
         hlayout5.addWidget(exitbtn)
         layout.addLayout(hlayout5)
         self.setLayout(layout)
 
+    def _inputChanged(self, _text):
+        # A previous Find no longer matches the text the user is editing.
+        self.found = False
+        self.setScaleBtn.setEnabled(False)
+
     def find(self):
         # First note is assumed key
-        chromScale = {'A':0, 'A#':1, 'Bb':1, 'B':2, 'C':3, 'C#':4, 'Db:4':4, 'D':5, 'D#':6, 'Eb':6, 'E':7, 'F':8,
+        chromScale = {'A':0, 'A#':1, 'Bb':1, 'B':2, 'C':3, 'C#':4, 'Db':4, 'D':5, 'D#':6, 'Eb':6, 'E':7, 'F':8,
                         'F#':9, 'Gb':9, 'G':10, 'G#':11, 'Ab':11}
-        notes = self.noteEditBox.text().split()
+        notes = [note for note in self.noteEditBox.text().replace(',', ' ').split() if note]
+        self.found = False
+        if not notes:
+            self.key = ""
+            self.ukintervals = None
+            self.keylabel.setText("")
+            self.scaleFamlabel.setText("Not Found")
+            self.modelabel.setText("Not Found")
+            self.setScaleBtn.setEnabled(False)
+            return
         self.key = notes[0]
         self.keylabel.setText(self.key)
         noteNumbers = [(chromScale[akey] - chromScale[notes[0]]) for akey in notes]
@@ -598,7 +614,6 @@ class FindScaleDlg(QDialog):
         keycpos = chromScale[notes[0]]
         self.ukintervals = deque([h-l for h,l in zip(noteNumbers[1:], noteNumbers[:-1])])
         logger.debug(self.ukintervals)
-        self.found = False
         for self.scalefamily in self.knownScales:
             intervals = deque(self.knownScales[self.scalefamily][0])
             if len(intervals) != len(self.ukintervals):
@@ -621,8 +636,11 @@ class FindScaleDlg(QDialog):
             self.scaleFamlabel.setText(self.scalefamily)
             self.modelabel.setText(self.mode)
         else:
+            self.scalefamily = 'unknown'
+            self.mode = 'unknown'
             self.scaleFamlabel.setText("Not Found")
             self.modelabel.setText("Not Found")
+        self.setScaleBtn.setEnabled(self.found)
 
 class ScaleEditorDlg(QDialog):
     '''
@@ -1100,16 +1118,17 @@ class MainWindow(QMainWindow):
         dlg = FindScaleDlg(self.scales)
         if dlg.exec():
             logger.debug("set to this scale")
+            if not dlg.found:
+                # Set with no successful Find must not clear the scene.
+                logger.debug("Set ignored: no scale found")
+                return
+            # Build the replacement completely before touching the current scene.
+            newScale = Scale(dlg.scalefamily, self.scales[dlg.scalefamily], self.scene)
+            newScale.mode = dlg.mode
+            newScale.key = dlg.key
             self.primaryScale.deleteGraphicItems()
-            if dlg.found:
-                scaleName = dlg.scalefamily
-                self.primaryScale = Scale(dlg.scalefamily, self.scales[ dlg.scalefamily], self.scene)
-                self.buildModeMenu()
-            else:
-                logger.debug(dlg.ukintervals)
-                self.primaryScale = Scale("Unknown", [dlg.ukintervals, ["unkn", "unkn"]], self.scene)
-
-            self.primaryScale.key = dlg.key
+            self.primaryScale = newScale
+            self.buildModeMenu()
             self.drawScale()
             self.drawTitle()
 
@@ -1284,11 +1303,14 @@ class MainWindow(QMainWindow):
     def buildModeMenu(self):
         "builds the mode menu for the current scale - executed every time a different scale family is selected"
         self.mode_menu.clear()
-        self.currentMode = None
+        self.modeActionGroup = QActionGroup(self)
+        self.modeActionGroup.setExclusive(True)
+        self.currentMode = self.primaryScale.mode
         for amode in self.primaryScale.modes:
-            if not self.currentMode:
-                self.currentMode = amode
             anAction = QAction(amode, self)
+            anAction.setCheckable(True)
+            anAction.setChecked(amode == self.currentMode)
+            self.modeActionGroup.addAction(anAction)
             self.mode_menu.addAction(anAction)
             anAction.triggered.connect(self.setMode)
         self.drawTitle()
