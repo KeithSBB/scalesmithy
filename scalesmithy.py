@@ -16,10 +16,8 @@ from enum import Enum
 from math import sin, cos, pi
 from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF
-from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
-from PyQt6.QtGui import QAction, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
+from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
     QDialog, QDialogButtonBox, QVBoxLayout, QLabel, QRadioButton, \
@@ -1190,17 +1188,12 @@ class MainWindow(QMainWindow):
         primaryScaleName = _qsetting(self.settings, "CurrentScale", "Diatonic")
         if not isinstance(primaryScaleName, str) or primaryScaleName in ("", "Unknown"):
             primaryScaleName = "Diatonic"
-        primaryScaleMode = self.settings.value("CurrentMode", 'Ionian - Major')
-        primaryScaleKey = self.settings.value("CurrentKey", 'None')
-        refScaleName = self.settings.value("RefScale", None)
-        refScaleMode = self.settings.value("RefMode", None)
-        refScaleKey = self.settings.value("RefKey", None)
         primaryScaleMode = _qsetting(self.settings, "CurrentMode", "Ionian - Major")
         if not isinstance(primaryScaleMode, str):
             primaryScaleMode = "Ionian - Major"
-        primaryScaleKey = _qsetting(self.settings, "CurrentKey", "none")
+        primaryScaleKey = _qsetting(self.settings, "CurrentKey", "None")
         if not isinstance(primaryScaleKey, str):
-            primaryScaleKey = "none"
+            primaryScaleKey = "None"
         refScaleName = _qsetting(self.settings, "RefScale", None)
         refScaleMode = _qsetting(self.settings, "RefMode", None)
         refScaleKey = _qsetting(self.settings, "RefKey", None)
@@ -1768,22 +1761,12 @@ def install_excepthook():
 
 def main():
     install_excepthook()
-    # You need one (and only one) QApplication instance per application.
-    # Pass in sys.argv to allow command line arguments for your app.
-    # If you know you won't use command line arguments QApplication([]) works too.
-    app = QApplication([])
-
-    # Create a Qt widget, which will be our window.
-def main():
     app = QApplication([])
     app.setOrganizationName("santabayanian")
     app.setApplicationName("ScaleSmithy")
     window = MainWindow(args)
     window.show()
     raise SystemExit(app.exec())
-
-    # Start the event loop.
-    return app.exec()
 
 
 if __name__ == '__main__':

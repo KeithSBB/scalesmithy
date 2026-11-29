@@ -39,7 +39,7 @@ from musicalclasses import ChordLevel, ChordSymbol, Chorder, Scale
 from utils import GraphicsTextItemDropDown
 
 REPO = Path(__file__).resolve().parents[1]
-SAVED_SCALES = REPO / "SavedScales"
+SAVED_SCALES = REPO / "scalesmithy_data" / "SavedScales"
 # Reported crash was the last family-menu entry, the 8-note scale. Draw those first.
 EIGHT_NOTE_FIRST = ("Diminished", "Eight step scale", "UAP")
 
