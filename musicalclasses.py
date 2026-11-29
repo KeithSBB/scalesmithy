@@ -6,11 +6,11 @@ import logging
 import re
 import time
 from collections import deque
-from enum import property, Enum, Flag, auto
+from enum import property, Enum, Flag
 from math import cos, radians, sin
 
 import mido
-from PyQt6.QtCore import QPointF
+from PyQt6.QtCore import QObject, QPointF, Qt, QThread, pyqtSignal
 
 from PyQt6.QtWidgets import  QMessageBox, QGraphicsPolygonItem
 
@@ -94,7 +94,8 @@ class Scale:
 
     @key.setter
     def key(self, newKey):
-        if newKey == 'None':
+        # 'None' is Scale.allKeys[0]; 'none' is the legacy settings default.
+        if newKey in (None, 'None', 'none'):
             self._key = None
         else:
             self._key = newKey
@@ -276,29 +277,46 @@ class Scale:
         port.send(msg)
 
     def playScale(self, midiPortName, progNum, tempo, octaves, scalePatterns):
-        # Initialize MIDI output
+        # Open here so a missing port is reported on the GUI thread.
+        # Note I/O runs on a worker so time.sleep in playNote cannot freeze the UI.
+        port = None
+        started = False
         try:
-            port = mido.open_output(midiPortName)  # Replace with the correct port name
-        except:
-            msgBox = QMessageBox()
-            msgBox.setText("You must select a valid MIDI device's input port from Midi settings")
-            msgBox.setWindowTitle("MIDI Port ERROR")
-            msgBox.setIcon(QMessageBox.Icon.Critical)
-            msgBox.setStandardButtons(QMessageBox.StandardButton.Ok)
+            try:
+                port = mido.open_output(midiPortName)
+            except OSError as exc:
+                _midi_alert("MIDI Port ERROR",
+                            "You must select a valid MIDI device's input port from Midi settings"
+                            f"\n\n{exc}")
+                return
 
-            result = msgBox.exec()
-            return
+            if self._key in (None, "", "none", "None"):
+                _midi_alert("MIDI Play ERROR",
+                            "You must select a key note for the scale root first")
+                return
 
-        if not self._key:
-            msgBox = QMessageBox()
-            msgBox.setText("You must select a key note for the scale root first")
-            msgBox.setWindowTitle("MIDI Play ERROR")
-            msgBox.setIcon(QMessageBox.Icon.Critical)
-            msgBox.setStandardButtons(QMessageBox.StandardButton.Ok)
+            try:
+                tempo_value = float(tempo)
+            except (TypeError, ValueError):
+                tempo_value = 0
+            if tempo_value <= 0:
+                _midi_alert("MIDI Tempo ERROR", "Tempo must be greater than 0.")
+                return
+            render_tempo = tempo if isinstance(tempo, (int, float)) else tempo_value
 
-            result = msgBox.exec()
-            return
+            def render(port=port, progNum=progNum, tempo=render_tempo,
+                       octaves=octaves, scalePatterns=scalePatterns):
+                self._render_scale(port, progNum, tempo, octaves, scalePatterns)
 
+            player = _MidiPlayer(port, render)
+            self._midi_alerts().hold(player)
+            player.start()
+            started = True
+        finally:
+            if port is not None and not started:
+                _close_port(port)
+
+    def _render_scale(self, port, progNum, tempo, octaves, scalePatterns):
         # Set the program change message
         program_change = mido.Message('program_change', program=progNum, channel=0,
                                       time=10)  # Change to instrument 12 on channel 0
@@ -352,8 +370,12 @@ class Scale:
                 self.playNote(port, reversedNoteNumberSequence[revIndxToStartFrom + indx - 2], noteDuration)
                 self.playNote(port, anote, noteDuration)
 
-        # Close MIDI output
-        port.close()
+    def _midi_alerts(self):
+        alerts = getattr(self, "_midiAlerts", None)
+        if alerts is None:
+            alerts = _MidiAlerts()
+            self._midiAlerts = alerts
+        return alerts
 
 
 class Chorder():
@@ -610,12 +632,89 @@ class StradellaBass():
         self.graphicItems = []
 
 
+def _close_port(port):
+    if port is None:
+        return
+    try:
+        port.close()
+    except Exception:
+        logger.exception("Failed to close MIDI port")
+
+
+def _midi_alert(title, text):
+    msgBox = QMessageBox()
+    msgBox.setText(text)
+    msgBox.setWindowTitle(title)
+    msgBox.setIcon(QMessageBox.Icon.Critical)
+    msgBox.setStandardButtons(QMessageBox.StandardButton.Ok)
+    msgBox.exec()
+
+
+class _MidiAlerts(QObject):
+    """GUI-thread receiver for worker errors. The worker never touches widgets."""
+
+    def __init__(self):
+        super().__init__()
+        self.players = []
+        self.latest = None
+
+    def hold(self, player):
+        self.players.append(player)
+        self.latest = player
+        player.failed.connect(self.show_error, Qt.ConnectionType.QueuedConnection)
+        player.finished.connect(self.drop, Qt.ConnectionType.QueuedConnection)
+
+    def drop(self):
+        player = self.sender()
+        try:
+            self.players.remove(player)
+        except ValueError:
+            pass
+
+    def show_error(self, title, text):
+        _midi_alert(title, text)
+
+
+class _MidiPlayer(QThread):
+    failed = pyqtSignal(str, str)
+
+    def __init__(self, port, render):
+        super().__init__()
+        self._port = port
+        self._render = render
+
+    def run(self):
+        try:
+            self._render()
+        except OSError as exc:
+            self.failed.emit(
+                "MIDI Port ERROR",
+                "The MIDI port could not be used. It may have been disconnected.\n\n" + str(exc),
+            )
+        except KeyError:
+            self.failed.emit(
+                "MIDI Play ERROR",
+                "You must select a key note for the scale root first",
+            )
+        except Exception as exc:
+            self.failed.emit(
+                "MIDI Play ERROR",
+                f"MIDI playback failed.\n\n{type(exc).__name__}: {exc}",
+            )
+        finally:
+            port = self._port
+            self._port = None
+            _close_port(port)
+
+
 class MidiPattern(Flag):
     # supports: opts = MidiPattern.LINEAR_UP | MidiPattern.LINEAR_DOWN; MidiPattern.PATTERN_UP in opts
-    NONE = auto()
-    LINEAR_UP = auto()
-    LINEAR_DOWN = auto()
-    PATTERN_UP = auto()
-    PATTERN_DOWN = auto()
-    ARPEGGIO_UP = auto()
-    ARPEGGIO_DOWN = auto()
+    # NONE is 0 so newPattern can OR from it without setting a stray bit.
+    # The other values stay at the old auto() powers of two.
+    NONE = 0
+    LINEAR_UP = 2
+    LINEAR_DOWN = 4
+    PATTERN_UP = 8
+    PATTERN_DOWN = 16
+    ARPEGGIO_UP = 32
+    ARPEGGIO_DOWN = 64
