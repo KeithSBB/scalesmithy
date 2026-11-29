@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Scale Smithy
+Comment=Analyze and edit musical scales
+Exec=scalesmithy.sh
+Icon=scalesmithy
+Terminal=false
+Categories=AudioVideo;Audio;Music;

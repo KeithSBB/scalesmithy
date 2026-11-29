@@ -8,12 +8,15 @@ import copy
 import json
 import logging
 import random
+import shutil
+import sysconfig
 
 from collections import deque
 from enum import Enum
 from math import sin, cos, pi
+from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF
+from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
 from PyQt6.QtGui import QAction, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
@@ -22,7 +25,7 @@ from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphics
     QGroupBox, QLineEdit, QTextBrowser, QFileDialog, QListWidget, QListWidgetItem, QGraphicsPixmapItem
 
 import mido
-import argparse
+import scalesmithy_data
 from logutils import *
 
 # Parse arguments
@@ -45,6 +48,43 @@ logger = setup_logger(
 
 from musicalclasses import Scale, Chorder, StradellaBass, ChordLevel, ChordSymbol, MidiPattern
 from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem
+
+
+def _in_site_packages(path):
+    resolved = path.resolve()
+    purelib = Path(sysconfig.get_path("purelib")).resolve()
+    if purelib in resolved.parents:
+        return True
+    return any(part in {"site-packages", "dist-packages"} for part in resolved.parts)
+
+
+def user_scales_dir():
+    """Directory for user-saved scales.
+
+    A source checkout uses SavedScales next to the code. An install under
+    site-packages copies those defaults into the user data directory on
+    first run and reads and writes them there.
+    """
+    packaged = scalesmithy_data.path("SavedScales")
+    if not _in_site_packages(packaged):
+        return packaged
+    app = QApplication.instance()
+    if app is not None:
+        if not app.organizationName():
+            app.setOrganizationName("santabayanian")
+        if not app.applicationName():
+            app.setApplicationName("ScaleSmithy")
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+    if not base:
+        base = str(Path.home() / ".local" / "share" / "santabayanian" / "ScaleSmithy")
+    dest = Path(base) / "SavedScales"
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if packaged.is_dir():
+            shutil.copytree(packaged, dest)
+        else:
+            dest.mkdir()
+    return dest
 
 
 class RootPosition(Enum):
@@ -707,9 +747,9 @@ class DocsDig(QDialog):
         # TextBrowser background is a widget style, not a document style
         self.tb.setStyleSheet('background-color: #EEF;')
 
-        iurl = QUrl('help/index.md')
-        self.tb.setSource(iurl)
-        self.tb.setSearchPaths(['help'])
+        help_dir = str(scalesmithy_data.path("help"))
+        self.tb.setSearchPaths([help_dir])
+        self.tb.setSource(QUrl.fromLocalFile(str(scalesmithy_data.path("help", "index.md"))))
         # with open('index.md', 'r') as fh:
         #     self.tb.insertHtml(fh.read())
 
@@ -742,8 +782,8 @@ class FaqDlg(QDialog):
 
         # TextBrowser background is a widget style, not a document style
         self.tb.setStyleSheet('background-color: #EEF;')
-        iurl = QUrl('help/faq.md')
-        self.tb.setSource(iurl)
+        self.tb.setSearchPaths([str(scalesmithy_data.path("help"))])
+        self.tb.setSource(QUrl.fromLocalFile(str(scalesmithy_data.path("help", "faq.md"))))
         self.tb.setAcceptRichText(True)
         self.tb.setOpenExternalLinks(True)
         self.button = QPushButton("Close")
@@ -767,6 +807,48 @@ class ContactDlg(QDialog):
         self.setLayout(self.layout)
 
 
+def _register_legacy_enum_aliases():
+    """Old configs pickled enums while this file was __main__.
+
+    The console script's __main__ is the entry-point wrapper, so unpickling
+    __main__.RootPosition aborts unless those classes are aliased first.
+    """
+    import sys
+    main = sys.modules.get("__main__")
+    if main is None:
+        return
+    for cls in (RootPosition, ChordLevel, ChordSymbol, MidiPattern):
+        if not hasattr(main, cls.__name__):
+            setattr(main, cls.__name__, cls)
+
+
+def _qsetting(settings, key, default):
+    try:
+        return settings.value(key, default)
+    except Exception as exc:
+        logger.warning("Unreadable setting %s (%s); using default", key, exc)
+        return default
+
+
+def _as_enum(value, enum_cls, default):
+    if isinstance(value, enum_cls):
+        return value
+    try:
+        if isinstance(value, str) and value in enum_cls.__members__:
+            return enum_cls[value]
+        return enum_cls(int(value))
+    except (TypeError, ValueError, KeyError):
+        logger.warning("Unreadable %s setting %r; using %s", enum_cls.__name__, value, default.name)
+        return default
+
+
+def _as_int(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class MainWindow(QMainWindow):
     def __init__(self, args):
         super().__init__()
@@ -776,12 +858,14 @@ class MainWindow(QMainWindow):
         logger.info('Scale Smithy Started.  The configuration file being used is:')
         self.settings = QSettings("santabayanian", "ScaleSmithy")
         logger.info(self.settings.fileName())
+        self.scalesDir = user_scales_dir()
+        logger.info('Saved scales directory: %s', self.scalesDir)
         priScaleName, priScaleMode, priScaleKey, refScaleName, refScaleMode, refScaleKey = self.readSettings()
         self.resize(QSize(850, 1100))
         self.setStyleSheet("QMainWindow { border: 1px solid black; }")
         self.angOffset = float(self.rootPos.value)
 
-        self._cornerPm = QPixmap("resources/corners.png")
+        self._cornerPm = QPixmap(str(scalesmithy_data.path("resources", "corners.png")))
 
         self.chromeCircleGraphics = []
         self.scalegraphics = []
@@ -975,11 +1059,11 @@ class MainWindow(QMainWindow):
         self.settings.setValue("showStradella", self.showStradella)
         self.settings.endGroup()
         self.settings.beginGroup("chromCir")
-        self.settings.setValue("rootpos", self.rootPos)
+        self.settings.setValue("rootpos", int(self.rootPos.value))
         self.settings.endGroup()
         self.settings.beginGroup("chords")
-        self.settings.setValue("chordNameLevel", self.chorder.level)
-        self.settings.setValue("chordsymbology", self.chorder.symbology)
+        self.settings.setValue("chordNameLevel", int(self.chorder.level.value))
+        self.settings.setValue("chordsymbology", int(self.chorder.symbology.value))
         self.settings.endGroup()
         self.settings.beginGroup("scale")
         self.settings.setValue("CurrentScale", self.primaryScale.name)
@@ -1008,56 +1092,86 @@ class MainWindow(QMainWindow):
         self.settings.setValue("midiNumOctaves", self.midiNumOctaves)
         self.settings.setValue("midiProgNum", self.midiProgNum)
         self.settings.setValue("midiTempo", self.midiTempo)
-        self.settings.setValue("midiPattern", self.midiPattern)
+        self.settings.setValue("midiPattern", int(self.midiPattern.value))
         self.settings.endGroup()
+        self.settings.sync()
 
     def readSettings(self):
         "read settings from config file ($HOME/.config/santabayanian/scaleTool.conf"
+        _register_legacy_enum_aliases()
         self.settings.beginGroup("MainWindow")
-        self.resize(self.settings.value("size", QSize(800, 1000)))
-        self.move(self.settings.value("pos", QPointF(200, 200)))
-        self.showStradella = ("true" == self.settings.value("showStradella", 'true'))
+        size = _qsetting(self.settings, "size", QSize(800, 1000))
+        self.resize(size if isinstance(size, QSize) else QSize(800, 1000))
+        pos = _qsetting(self.settings, "pos", QPoint(200, 200))
+        if isinstance(pos, QPointF):
+            pos = QPoint(int(pos.x()), int(pos.y()))
+        if not isinstance(pos, QPoint):
+            pos = QPoint(200, 200)
+        try:
+            self.move(pos)
+        except Exception:
+            self.move(QPoint(200, 200))
+        show = _qsetting(self.settings, "showStradella", "true")
+        self.showStradella = show is True or show == "true"
         self.settings.endGroup()
         self.settings.beginGroup("chromCir")
-        try:
-            self.rootPos = RootPosition(int(self.settings.value("rootpos", RootPosition.R9)))
-        except:
-            self.rootPos = RootPosition.R9
+        self.rootPos = _as_enum(
+            _qsetting(self.settings, "rootpos", RootPosition.R9.value),
+            RootPosition, RootPosition.R9)
         self.settings.endGroup()
         self.settings.beginGroup("chords")
-        # try:
-        self.chordNameLevel = self.settings.value("chordNameLevel", ChordLevel.OFF)
-        self.chordSymbology = self.settings.value("chordsymbology", ChordSymbol.RAW)
-        # except:
-        #   self.chordNameLevel = ChordLevel.OFF
+        self.chordNameLevel = _as_enum(
+            _qsetting(self.settings, "chordNameLevel", ChordLevel.OFF.value),
+            ChordLevel, ChordLevel.OFF)
+        self.chordSymbology = _as_enum(
+            _qsetting(self.settings, "chordsymbology", ChordSymbol.RAW.value),
+            ChordSymbol, ChordSymbol.RAW)
         self.settings.endGroup()
         self.settings.beginGroup("scale")
-        primaryScaleName = self.settings.value("CurrentScale", "Diatonic")
-        if primaryScaleName == 'Unknown':
+        primaryScaleName = _qsetting(self.settings, "CurrentScale", "Diatonic")
+        if not isinstance(primaryScaleName, str) or primaryScaleName in ("", "Unknown"):
             primaryScaleName = "Diatonic"
-        primaryScaleMode = self.settings.value("CurrentMode", 'Ionian - Major')
-        primaryScaleKey = self.settings.value("CurrentKey", 'none')
-        refScaleName = self.settings.value("RefScale", None)
-        refScaleMode = self.settings.value("RefMode", None)
-        refScaleKey = self.settings.value("RefKey", None)
+        primaryScaleMode = _qsetting(self.settings, "CurrentMode", "Ionian - Major")
+        if not isinstance(primaryScaleMode, str):
+            primaryScaleMode = "Ionian - Major"
+        primaryScaleKey = _qsetting(self.settings, "CurrentKey", "none")
+        if not isinstance(primaryScaleKey, str):
+            primaryScaleKey = "none"
+        refScaleName = _qsetting(self.settings, "RefScale", None)
+        refScaleMode = _qsetting(self.settings, "RefMode", None)
+        refScaleKey = _qsetting(self.settings, "RefKey", None)
+        if not isinstance(refScaleName, str):
+            refScaleName = None
+        if not isinstance(refScaleMode, str):
+            refScaleMode = None
+        if not isinstance(refScaleKey, str):
+            refScaleKey = None
         numScales = self.settings.beginReadArray("scales")
         self.scales = {}
         for i in range(numScales):
             self.settings.setArrayIndex(i)
-            name = self.settings.value("scaleName")
-            modes = json.loads(self.settings.value("modes"))
-            intervals = json.loads(self.settings.value("intervals"))
-            self.scales[name] = [intervals, modes]
+            name = _qsetting(self.settings, "scaleName", None)
+            try:
+                modes = json.loads(_qsetting(self.settings, "modes", "null"))
+                intervals = json.loads(_qsetting(self.settings, "intervals", "null"))
+                if isinstance(name, str) and name:
+                    self.scales[name] = [intervals, modes]
+            except Exception:
+                logger.warning("Skipping unreadable saved scale %r", name)
 
         self.settings.endArray()
         self.settings.endGroup()
 
         self.settings.beginGroup('midi')
-        self.midiPortName = self.settings.value("midiPortName", 'unknown')
-        self.midiNumOctaves = int(self.settings.value("midiNumOctaves", 1))
-        self.midiProgNum = int(self.settings.value("midiProgNum", 0))
-        self.midiTempo = int(self.settings.value("midiTempo", 120))
-        self.midiPattern = self.settings.value("midiPattern", MidiPattern.NONE)
+        self.midiPortName = _qsetting(self.settings, "midiPortName", "unknown")
+        if not isinstance(self.midiPortName, str):
+            self.midiPortName = "unknown"
+        self.midiNumOctaves = _as_int(_qsetting(self.settings, "midiNumOctaves", 1), 1)
+        self.midiProgNum = _as_int(_qsetting(self.settings, "midiProgNum", 0), 0)
+        self.midiTempo = _as_int(_qsetting(self.settings, "midiTempo", 120), 120)
+        self.midiPattern = _as_enum(
+            _qsetting(self.settings, "midiPattern", MidiPattern.NONE.value),
+            MidiPattern, MidiPattern.NONE)
         self.settings.endGroup()
         return [primaryScaleName, primaryScaleMode, primaryScaleKey, refScaleName, refScaleMode, refScaleKey]
 
@@ -1067,7 +1181,7 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def save(self):
-        fileNameInfo = QFileDialog.getSaveFileName(self, "Save Scales", "~", "JSON Files (*.json)")
+        fileNameInfo = QFileDialog.getSaveFileName(self, "Save Scales", str(self.scalesDir), "JSON Files (*.json)")
         if fileNameInfo[0][-5:] != ".json":
             fileName = fileNameInfo[0] + ".json"
         else:
@@ -1079,7 +1193,7 @@ class MainWindow(QMainWindow):
                 json.dump(dlg.getSelectedScales(), fp)
 
     def load(self):
-        fileNameInfo = QFileDialog.getOpenFileName(self, "Load Scales", "", "JSON Files (*.json)")
+        fileNameInfo = QFileDialog.getOpenFileName(self, "Load Scales", str(self.scalesDir), "JSON Files (*.json)")
         if len(fileNameInfo[0]) > 0:
             with open(fileNameInfo[0], "r") as fp:
                 ldscales = json.load(fp)
@@ -1560,19 +1674,14 @@ class MainWindow(QMainWindow):
 
 
 
-if __name__ == '__main__':
-
-    # You need one (and only one) QApplication instance per application.
-    # Pass in sys.argv to allow command line arguments for your app.
-    # If you know you won't use command line arguments QApplication([]) works too.
+def main():
     app = QApplication([])
-
-    # Create a Qt widget, which will be our window.
-
+    app.setOrganizationName("santabayanian")
+    app.setApplicationName("ScaleSmithy")
     window = MainWindow(args)
-    window.show()  # IMPORTANT!!!!! Windows are hidden by default.
+    window.show()
+    raise SystemExit(app.exec())
 
-    # Start the event loop.
-    app.exec()
 
-    # Your application won't reach here until you exit and the event  # loop has stopped.
+if __name__ == '__main__':
+    main()
