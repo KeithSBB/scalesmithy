@@ -8,12 +8,15 @@ import copy
 import json
 import logging
 import random
+import shutil
+import sysconfig
 
 from collections import deque
 from enum import Enum
 from math import sin, cos, pi
+from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF
+from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
 from PyQt6.QtGui import QAction, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
@@ -22,7 +25,7 @@ from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphics
     QGroupBox, QLineEdit, QTextBrowser, QFileDialog, QListWidget, QListWidgetItem, QGraphicsPixmapItem
 
 import mido
-import argparse
+import scalesmithy_data
 from logutils import *
 
 # Parse arguments
@@ -45,6 +48,43 @@ logger = setup_logger(
 
 from musicalclasses import Scale, Chorder, StradellaBass, ChordLevel, ChordSymbol, MidiPattern
 from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem
+
+
+def _in_site_packages(path):
+    resolved = path.resolve()
+    purelib = Path(sysconfig.get_path("purelib")).resolve()
+    if purelib in resolved.parents:
+        return True
+    return any(part in {"site-packages", "dist-packages"} for part in resolved.parts)
+
+
+def user_scales_dir():
+    """Directory for user-saved scales.
+
+    A source checkout uses SavedScales next to the code. An install under
+    site-packages copies those defaults into the user data directory on
+    first run and reads and writes them there.
+    """
+    packaged = scalesmithy_data.path("SavedScales")
+    if not _in_site_packages(packaged):
+        return packaged
+    app = QApplication.instance()
+    if app is not None:
+        if not app.organizationName():
+            app.setOrganizationName("santabayanian")
+        if not app.applicationName():
+            app.setApplicationName("ScaleSmithy")
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+    if not base:
+        base = str(Path.home() / ".local" / "share" / "santabayanian" / "ScaleSmithy")
+    dest = Path(base) / "SavedScales"
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if packaged.is_dir():
+            shutil.copytree(packaged, dest)
+        else:
+            dest.mkdir()
+    return dest
 
 
 class RootPosition(Enum):
@@ -707,9 +747,9 @@ class DocsDig(QDialog):
         # TextBrowser background is a widget style, not a document style
         self.tb.setStyleSheet('background-color: #EEF;')
 
-        iurl = QUrl('help/index.md')
-        self.tb.setSource(iurl)
-        self.tb.setSearchPaths(['help'])
+        help_dir = str(scalesmithy_data.path("help"))
+        self.tb.setSearchPaths([help_dir])
+        self.tb.setSource(QUrl.fromLocalFile(str(scalesmithy_data.path("help", "index.md"))))
         # with open('index.md', 'r') as fh:
         #     self.tb.insertHtml(fh.read())
 
@@ -742,8 +782,8 @@ class FaqDlg(QDialog):
 
         # TextBrowser background is a widget style, not a document style
         self.tb.setStyleSheet('background-color: #EEF;')
-        iurl = QUrl('help/faq.md')
-        self.tb.setSource(iurl)
+        self.tb.setSearchPaths([str(scalesmithy_data.path("help"))])
+        self.tb.setSource(QUrl.fromLocalFile(str(scalesmithy_data.path("help", "faq.md"))))
         self.tb.setAcceptRichText(True)
         self.tb.setOpenExternalLinks(True)
         self.button = QPushButton("Close")
@@ -776,12 +816,14 @@ class MainWindow(QMainWindow):
         logger.info('Scale Smithy Started.  The configuration file being used is:')
         self.settings = QSettings("santabayanian", "ScaleSmithy")
         logger.info(self.settings.fileName())
+        self.scalesDir = user_scales_dir()
+        logger.info('Saved scales directory: %s', self.scalesDir)
         priScaleName, priScaleMode, priScaleKey, refScaleName, refScaleMode, refScaleKey = self.readSettings()
         self.resize(QSize(850, 1100))
         self.setStyleSheet("QMainWindow { border: 1px solid black; }")
         self.angOffset = float(self.rootPos.value)
 
-        self._cornerPm = QPixmap("resources/corners.png")
+        self._cornerPm = QPixmap(str(scalesmithy_data.path("resources", "corners.png")))
 
         self.chromeCircleGraphics = []
         self.scalegraphics = []
@@ -1015,7 +1057,7 @@ class MainWindow(QMainWindow):
         "read settings from config file ($HOME/.config/santabayanian/scaleTool.conf"
         self.settings.beginGroup("MainWindow")
         self.resize(self.settings.value("size", QSize(800, 1000)))
-        self.move(self.settings.value("pos", QPointF(200, 200)))
+        self.move(self.settings.value("pos", QPoint(200, 200)))
         self.showStradella = ("true" == self.settings.value("showStradella", 'true'))
         self.settings.endGroup()
         self.settings.beginGroup("chromCir")
@@ -1067,7 +1109,7 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def save(self):
-        fileNameInfo = QFileDialog.getSaveFileName(self, "Save Scales", "~", "JSON Files (*.json)")
+        fileNameInfo = QFileDialog.getSaveFileName(self, "Save Scales", str(self.scalesDir), "JSON Files (*.json)")
         if fileNameInfo[0][-5:] != ".json":
             fileName = fileNameInfo[0] + ".json"
         else:
@@ -1079,7 +1121,7 @@ class MainWindow(QMainWindow):
                 json.dump(dlg.getSelectedScales(), fp)
 
     def load(self):
-        fileNameInfo = QFileDialog.getOpenFileName(self, "Load Scales", "", "JSON Files (*.json)")
+        fileNameInfo = QFileDialog.getOpenFileName(self, "Load Scales", str(self.scalesDir), "JSON Files (*.json)")
         if len(fileNameInfo[0]) > 0:
             with open(fileNameInfo[0], "r") as fp:
                 ldscales = json.load(fp)
@@ -1560,19 +1602,14 @@ class MainWindow(QMainWindow):
 
 
 
-if __name__ == '__main__':
-
-    # You need one (and only one) QApplication instance per application.
-    # Pass in sys.argv to allow command line arguments for your app.
-    # If you know you won't use command line arguments QApplication([]) works too.
+def main():
     app = QApplication([])
-
-    # Create a Qt widget, which will be our window.
-
+    app.setOrganizationName("santabayanian")
+    app.setApplicationName("ScaleSmithy")
     window = MainWindow(args)
-    window.show()  # IMPORTANT!!!!! Windows are hidden by default.
+    window.show()
+    raise SystemExit(app.exec())
 
-    # Start the event loop.
-    app.exec()
 
-    # Your application won't reach here until you exit and the event  # loop has stopped.
+if __name__ == '__main__':
+    main()

@@ -4,7 +4,7 @@ I'm only able to test and develop on the Linux operating system (Fedora 44).  Wh
 
 A graphical tool for analysis of musical scales.
 
-![Screenshot.png](help/Screenshot.png)
+![Screenshot.png](scalesmithy_data/help/Screenshot.png)
 
 ## Features
 <li>Work and display scales on a chromatic circle</li>
@@ -32,39 +32,24 @@ Scales can be played via midi output to any instrument including
 FluidSynth in one of a few patterns.
 
 ## Installation
-requirements.txt lists the required libraries.  Primarily PyQt6
-and mido.
-A python virtual environment isolates this code and libraries
-from your system level libraries.   To create a virtual
-environment:
+On Fedora, install the compilers once so `python-rtmidi` can build if pip
+has no wheel for your Python. FluidSynth is optional; Scale Smithy can send
+MIDI to it when it is installed.
 
-mkdir scalesmithy
-cd scalesmithy
-python -m venv venu
+```commandline
+sudo dnf install alsa-lib-devel gcc python3-devel
+python3 -m venv ~/.venvs/scalesmithy
+source ~/.venvs/scalesmithy/bin/activate
+pip install git+https://github.com/KeithSBB/scalesmithy
+scalesmithy
+```
 
-To activate the new virtual environment:
-```commandline
-source venu/bin/activate
-```
-To deactivate:
-```commandline
-deactivate
-```
-While inside the activated virtual environment, 
-you can use pip to install Python packages 
-without affecting the system-wide Python installation.
-### Method 1:
-```
-git clone https://github.com/KeithSBB/scalesmithy.git
-cd scalesmithy
-sudo python setup.py install
-```
-### Method 2
-```commandline
-pip install git+https://github.com/KeithSBB/scalesmithy.git 
-```
-### Method 3
-```commandline
-pip install -r requirements.txt
-```
+`pip install .` from a checkout of this repository does the same thing.
+Leave the virtual environment with `deactivate`.
+
+`scalesmithy.sh` starts the app from the virtual environment named by
+`SCALESMITHY_VENV` (default `~/.venvs/scalesmithy`). If that environment
+or the `scalesmithy` command is missing, the launcher creates it and
+installs the app. `install-desktop.sh` copies a desktop entry to
+`~/.local/share/applications` and the launcher to `~/.local/bin`.
 
