@@ -10,9 +10,9 @@ from math import sqrt
 import logging
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QPointF, QLineF, QRectF
+from PyQt6.QtCore import Qt, QPointF, QLineF, QRectF, QTimer
 from PyQt6.QtGui import QFont, QBrush, QPen, QPolygonF, QTransform
-from PyQt6.QtWidgets import QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsEllipseItem, \
+from PyQt6.QtWidgets import QApplication, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsEllipseItem, \
     QGraphicsItem, QDialog, QListWidget, QVBoxLayout
 
 logger = logging.getLogger(__name__)
@@ -568,16 +568,41 @@ class GraphicsTextItem(QGraphicsTextItem):
 
 
 class ChordDig(QDialog):
-    def __init__(self, list):
-        super().__init__()
+    """Chord list for one scale degree.
+
+    The main window is the parent so this dialog is transient for it and the
+    window manager keeps it above that window. It is created when a chord
+    symbol is clicked, not while the scale is drawn.
+    """
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
         self.index = 0
-        self.setWindowTitle("Documentation")
+        self.setWindowTitle("Chords")
         self.listWidget = QListWidget(self)
-        self.listWidget.addItems(list)
+        self.listWidget.addItems(items)
         self.listWidget.itemClicked.connect(self.accept)
         self.setLayout(QVBoxLayout())
         self.layout().addWidget(self.listWidget)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Map can finish after showEvent on X11/Wayland. Present again once
+        # the dialog is on screen so it is raised and becomes the active window.
+        self._present()
+        QTimer.singleShot(0, self._present)
+
+    def _present(self):
+        if not self.isVisible():
+            return
+        handle = self.windowHandle()
+        parent = self.parentWidget()
+        if handle is not None and parent is not None and handle.transientParent() is None:
+            parent_handle = parent.windowHandle()
+            if parent_handle is not None:
+                handle.setTransientParent(parent_handle)
+        self.raise_()
+        self.activateWindow()
 
     def accept(self, item):
         self.index = self.listWidget.row(item)
@@ -602,31 +627,47 @@ class GraphicsTextItemDropDown(GraphicsTextItem):
         self.setToolTip(self.textlist[0][1])
 
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable | QGraphicsItem.GraphicsItemFlag.ItemIsFocusable )
-        self.chrddlg = ChordDig([i[0] for i in self.textlist])
         logger.debug(f"chords are {[i[0] for i in self.textlist]}")
 
+    def _ownerWindow(self):
+        scene = self.scene
+        if scene is not None:
+            for view in scene.views():
+                window = view.window()
+                if window is not None:
+                    return window
+        app = QApplication.instance()
+        if app is not None:
+            return app.activeWindow()
+        return None
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             print("Left mouse button clicked on text item")
-            self.chrddlg.exec()
-            logger.debug(f"chord index is {self.chrddlg.index}")
-            text = self.textlist[self.chrddlg.index][0]
-            if text[0] == '<':
-                self.setHtml(text)
-            else:
-                self.setPlainText(text)
-            self.__del__()
-            self.rectItem = None
+            dialog = ChordDig([i[0] for i in self.textlist], self._ownerWindow())
+            self.chrddlg = dialog
+            try:
+                if dialog.exec():
+                    logger.debug(f"chord index is {dialog.index}")
+                    text = self.textlist[dialog.index][0]
+                    if text[0] == '<':
+                        self.setHtml(text)
+                    else:
+                        self.setPlainText(text)
+                    self.__del__()
+                    self.rectItem = None
 
-            self.adjustSize()
-            self.width = self.document().idealWidth()
-            self.height = self.document().size().height()
-            super().boundingRect().setWidth(self.width)
-            self.rect = super().boundingRect()
-            self.debugBoundingRect()
-            self.setToolTip(self.textlist[self.chrddlg.index][1])
-            self.polycont.layoutGrphTxtItems()
+                    self.adjustSize()
+                    self.width = self.document().idealWidth()
+                    self.height = self.document().size().height()
+                    super().boundingRect().setWidth(self.width)
+                    self.rect = super().boundingRect()
+                    self.debugBoundingRect()
+                    self.setToolTip(self.textlist[dialog.index][1])
+                    self.polycont.layoutGrphTxtItems()
+            finally:
+                dialog.deleteLater()
+                self.chrddlg = None
 
         elif event.button() == Qt.MouseButton.RightButton:
             print("Right mouse button clicked on text item")
