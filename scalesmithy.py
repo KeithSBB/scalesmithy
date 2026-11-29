@@ -19,7 +19,7 @@ from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
     QDialog, QDialogButtonBox, QVBoxLayout, QLabel, QRadioButton, \
     QComboBox, QWidgetAction, QCheckBox, QGridLayout, QHBoxLayout, QPushButton, QButtonGroup, \
-    QGroupBox, QLineEdit, QTextBrowser, QFileDialog, QListWidget, QListWidgetItem, QGraphicsPixmapItem
+    QGroupBox, QLineEdit, QSpinBox, QTextBrowser, QFileDialog, QListWidget, QListWidgetItem, QGraphicsPixmapItem
 
 import mido
 import argparse
@@ -120,6 +120,8 @@ class MidiSettingsDlg(QDialog):
         hlayout = QHBoxLayout()
 
         self.outputPortsbox = QComboBox()
+        self.portMessage = QLabel("")
+        self.portMessage.setWordWrap(True)
         self.refeshPorts()
 
         self.outputPortsbox.currentTextChanged.connect(self.newPort)
@@ -129,6 +131,7 @@ class MidiSettingsDlg(QDialog):
         refreshbtn.clicked.connect(self.refeshPorts)
         hlayout.addWidget(refreshbtn)
         layout.addLayout(hlayout)
+        layout.addWidget(self.portMessage)
 
         hlayout1 = QHBoxLayout()
         hlayout1.addWidget(QLabel("Select which midi program (instrument) to use:"))
@@ -285,11 +288,17 @@ class MidiSettingsDlg(QDialog):
         hlayout3 = QHBoxLayout()
         hlayout3.addWidget(QLabel('Tempo to play notes at bpm: '))
 
-        self.tempoBox = QLineEdit()
-        self.tempoBox.setText(str(self.parent().midiTempo))
-        validator = QRegularExpressionValidator(QRegularExpression(r"[0-9]+"))
-        self.tempoBox.setValidator(validator)
-        self.tempoBox.textChanged.connect(self.newTempo)
+        self.tempoBox = QSpinBox()
+        self.tempoBox.setRange(1, 999)
+        try:
+            tempo = int(self.parent().midiTempo)
+        except (TypeError, ValueError):
+            tempo = 120
+        if tempo < 1 or tempo > 999:
+            tempo = 120 if tempo < 1 else 999
+        self.tempoBox.setValue(tempo)
+        self.parent().midiTempo = self.tempoBox.value()
+        self.tempoBox.valueChanged.connect(self.newTempo)
         hlayout3.addWidget(self.tempoBox)
         layout.addLayout(hlayout3)
 
@@ -346,13 +355,43 @@ class MidiSettingsDlg(QDialog):
         self.parent().midiProgNum = self.programBox.currentIndex()
 
     def refeshPorts(self):
-        self.output_ports = mido.get_output_names()
-        self.outputPortsbox.clear()
-        self.outputPortsbox.addItems(self.output_ports)
-        self.outputPortsbox.setCurrentText(self.parent().midiPortName)
+        saved = self.parent().midiPortName
+        try:
+            ports = list(mido.get_output_names())
+        except Exception as exc:
+            logger.error("MIDI output port enumeration failed", exc_info=True)
+            ports = []
+            self.portMessage.setText(
+                "MIDI output ports could not be listed. "
+                "The MIDI sequencer may be unavailable.\n"
+                f"{exc}"
+            )
+        else:
+            if not ports:
+                self.portMessage.setText("No MIDI output ports were found.")
+            elif saved and saved not in ports:
+                self.portMessage.setText(f'Saved MIDI port "{saved}" is not available.')
+            else:
+                self.portMessage.setText("")
+        self.output_ports = ports
+        box = self.outputPortsbox
+        box.blockSignals(True)
+        box.clear()
+        box.addItems(ports)
+        if saved in ports:
+            box.setCurrentText(saved)
+        elif ports:
+            box.setCurrentIndex(-1)
+        box.blockSignals(False)
 
-    def newTempo(self):
-        self.parent().midiTempo = int(self.tempoBox.text())
+    def newTempo(self, bpm):
+        try:
+            bpm = int(bpm)
+        except (TypeError, ValueError):
+            return
+        if bpm <= 0:
+            return
+        self.parent().midiTempo = bpm
 
     def newPattern(self):
         pattern = MidiPattern.NONE
@@ -1036,7 +1075,7 @@ class MainWindow(QMainWindow):
         if primaryScaleName == 'Unknown':
             primaryScaleName = "Diatonic"
         primaryScaleMode = self.settings.value("CurrentMode", 'Ionian - Major')
-        primaryScaleKey = self.settings.value("CurrentKey", 'none')
+        primaryScaleKey = self.settings.value("CurrentKey", 'None')
         refScaleName = self.settings.value("RefScale", None)
         refScaleMode = self.settings.value("RefMode", None)
         refScaleKey = self.settings.value("RefKey", None)
@@ -1560,19 +1599,44 @@ class MainWindow(QMainWindow):
 
 
 
-if __name__ == '__main__':
+def install_excepthook():
+    """Log uncaught exceptions and show them so a Qt slot cannot abort the process."""
+    import sys
 
+    def hook(exc_type, exc, tb):
+        if getattr(hook, "busy", False):
+            return
+        hook.busy = True
+        try:
+            logger.error("Uncaught exception", exc_info=(exc_type, exc, tb))
+            if QApplication.instance() is not None:
+                QMessageBox.critical(
+                    None,
+                    "Unexpected error",
+                    f"{exc_type.__name__}: {exc}",
+                )
+        except Exception:
+            logger.exception("excepthook failed")
+        finally:
+            hook.busy = False
+
+    sys.excepthook = hook
+
+
+def main():
+    install_excepthook()
     # You need one (and only one) QApplication instance per application.
     # Pass in sys.argv to allow command line arguments for your app.
     # If you know you won't use command line arguments QApplication([]) works too.
     app = QApplication([])
 
     # Create a Qt widget, which will be our window.
-
     window = MainWindow(args)
     window.show()  # IMPORTANT!!!!! Windows are hidden by default.
 
     # Start the event loop.
-    app.exec()
+    return app.exec()
 
-    # Your application won't reach here until you exit and the event  # loop has stopped.
+
+if __name__ == '__main__':
+    main()
