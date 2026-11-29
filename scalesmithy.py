@@ -807,6 +807,48 @@ class ContactDlg(QDialog):
         self.setLayout(self.layout)
 
 
+def _register_legacy_enum_aliases():
+    """Old configs pickled enums while this file was __main__.
+
+    The console script's __main__ is the entry-point wrapper, so unpickling
+    __main__.RootPosition aborts unless those classes are aliased first.
+    """
+    import sys
+    main = sys.modules.get("__main__")
+    if main is None:
+        return
+    for cls in (RootPosition, ChordLevel, ChordSymbol, MidiPattern):
+        if not hasattr(main, cls.__name__):
+            setattr(main, cls.__name__, cls)
+
+
+def _qsetting(settings, key, default):
+    try:
+        return settings.value(key, default)
+    except Exception as exc:
+        logger.warning("Unreadable setting %s (%s); using default", key, exc)
+        return default
+
+
+def _as_enum(value, enum_cls, default):
+    if isinstance(value, enum_cls):
+        return value
+    try:
+        if isinstance(value, str) and value in enum_cls.__members__:
+            return enum_cls[value]
+        return enum_cls(int(value))
+    except (TypeError, ValueError, KeyError):
+        logger.warning("Unreadable %s setting %r; using %s", enum_cls.__name__, value, default.name)
+        return default
+
+
+def _as_int(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class MainWindow(QMainWindow):
     def __init__(self, args):
         super().__init__()
@@ -1017,11 +1059,11 @@ class MainWindow(QMainWindow):
         self.settings.setValue("showStradella", self.showStradella)
         self.settings.endGroup()
         self.settings.beginGroup("chromCir")
-        self.settings.setValue("rootpos", self.rootPos)
+        self.settings.setValue("rootpos", int(self.rootPos.value))
         self.settings.endGroup()
         self.settings.beginGroup("chords")
-        self.settings.setValue("chordNameLevel", self.chorder.level)
-        self.settings.setValue("chordsymbology", self.chorder.symbology)
+        self.settings.setValue("chordNameLevel", int(self.chorder.level.value))
+        self.settings.setValue("chordsymbology", int(self.chorder.symbology.value))
         self.settings.endGroup()
         self.settings.beginGroup("scale")
         self.settings.setValue("CurrentScale", self.primaryScale.name)
@@ -1050,56 +1092,86 @@ class MainWindow(QMainWindow):
         self.settings.setValue("midiNumOctaves", self.midiNumOctaves)
         self.settings.setValue("midiProgNum", self.midiProgNum)
         self.settings.setValue("midiTempo", self.midiTempo)
-        self.settings.setValue("midiPattern", self.midiPattern)
+        self.settings.setValue("midiPattern", int(self.midiPattern.value))
         self.settings.endGroup()
+        self.settings.sync()
 
     def readSettings(self):
         "read settings from config file ($HOME/.config/santabayanian/scaleTool.conf"
+        _register_legacy_enum_aliases()
         self.settings.beginGroup("MainWindow")
-        self.resize(self.settings.value("size", QSize(800, 1000)))
-        self.move(self.settings.value("pos", QPoint(200, 200)))
-        self.showStradella = ("true" == self.settings.value("showStradella", 'true'))
+        size = _qsetting(self.settings, "size", QSize(800, 1000))
+        self.resize(size if isinstance(size, QSize) else QSize(800, 1000))
+        pos = _qsetting(self.settings, "pos", QPoint(200, 200))
+        if isinstance(pos, QPointF):
+            pos = QPoint(int(pos.x()), int(pos.y()))
+        if not isinstance(pos, QPoint):
+            pos = QPoint(200, 200)
+        try:
+            self.move(pos)
+        except Exception:
+            self.move(QPoint(200, 200))
+        show = _qsetting(self.settings, "showStradella", "true")
+        self.showStradella = show is True or show == "true"
         self.settings.endGroup()
         self.settings.beginGroup("chromCir")
-        try:
-            self.rootPos = RootPosition(int(self.settings.value("rootpos", RootPosition.R9)))
-        except:
-            self.rootPos = RootPosition.R9
+        self.rootPos = _as_enum(
+            _qsetting(self.settings, "rootpos", RootPosition.R9.value),
+            RootPosition, RootPosition.R9)
         self.settings.endGroup()
         self.settings.beginGroup("chords")
-        # try:
-        self.chordNameLevel = self.settings.value("chordNameLevel", ChordLevel.OFF)
-        self.chordSymbology = self.settings.value("chordsymbology", ChordSymbol.RAW)
-        # except:
-        #   self.chordNameLevel = ChordLevel.OFF
+        self.chordNameLevel = _as_enum(
+            _qsetting(self.settings, "chordNameLevel", ChordLevel.OFF.value),
+            ChordLevel, ChordLevel.OFF)
+        self.chordSymbology = _as_enum(
+            _qsetting(self.settings, "chordsymbology", ChordSymbol.RAW.value),
+            ChordSymbol, ChordSymbol.RAW)
         self.settings.endGroup()
         self.settings.beginGroup("scale")
-        primaryScaleName = self.settings.value("CurrentScale", "Diatonic")
-        if primaryScaleName == 'Unknown':
+        primaryScaleName = _qsetting(self.settings, "CurrentScale", "Diatonic")
+        if not isinstance(primaryScaleName, str) or primaryScaleName in ("", "Unknown"):
             primaryScaleName = "Diatonic"
-        primaryScaleMode = self.settings.value("CurrentMode", 'Ionian - Major')
-        primaryScaleKey = self.settings.value("CurrentKey", 'none')
-        refScaleName = self.settings.value("RefScale", None)
-        refScaleMode = self.settings.value("RefMode", None)
-        refScaleKey = self.settings.value("RefKey", None)
+        primaryScaleMode = _qsetting(self.settings, "CurrentMode", "Ionian - Major")
+        if not isinstance(primaryScaleMode, str):
+            primaryScaleMode = "Ionian - Major"
+        primaryScaleKey = _qsetting(self.settings, "CurrentKey", "none")
+        if not isinstance(primaryScaleKey, str):
+            primaryScaleKey = "none"
+        refScaleName = _qsetting(self.settings, "RefScale", None)
+        refScaleMode = _qsetting(self.settings, "RefMode", None)
+        refScaleKey = _qsetting(self.settings, "RefKey", None)
+        if not isinstance(refScaleName, str):
+            refScaleName = None
+        if not isinstance(refScaleMode, str):
+            refScaleMode = None
+        if not isinstance(refScaleKey, str):
+            refScaleKey = None
         numScales = self.settings.beginReadArray("scales")
         self.scales = {}
         for i in range(numScales):
             self.settings.setArrayIndex(i)
-            name = self.settings.value("scaleName")
-            modes = json.loads(self.settings.value("modes"))
-            intervals = json.loads(self.settings.value("intervals"))
-            self.scales[name] = [intervals, modes]
+            name = _qsetting(self.settings, "scaleName", None)
+            try:
+                modes = json.loads(_qsetting(self.settings, "modes", "null"))
+                intervals = json.loads(_qsetting(self.settings, "intervals", "null"))
+                if isinstance(name, str) and name:
+                    self.scales[name] = [intervals, modes]
+            except Exception:
+                logger.warning("Skipping unreadable saved scale %r", name)
 
         self.settings.endArray()
         self.settings.endGroup()
 
         self.settings.beginGroup('midi')
-        self.midiPortName = self.settings.value("midiPortName", 'unknown')
-        self.midiNumOctaves = int(self.settings.value("midiNumOctaves", 1))
-        self.midiProgNum = int(self.settings.value("midiProgNum", 0))
-        self.midiTempo = int(self.settings.value("midiTempo", 120))
-        self.midiPattern = self.settings.value("midiPattern", MidiPattern.NONE)
+        self.midiPortName = _qsetting(self.settings, "midiPortName", "unknown")
+        if not isinstance(self.midiPortName, str):
+            self.midiPortName = "unknown"
+        self.midiNumOctaves = _as_int(_qsetting(self.settings, "midiNumOctaves", 1), 1)
+        self.midiProgNum = _as_int(_qsetting(self.settings, "midiProgNum", 0), 0)
+        self.midiTempo = _as_int(_qsetting(self.settings, "midiTempo", 120), 120)
+        self.midiPattern = _as_enum(
+            _qsetting(self.settings, "midiPattern", MidiPattern.NONE.value),
+            MidiPattern, MidiPattern.NONE)
         self.settings.endGroup()
         return [primaryScaleName, primaryScaleMode, primaryScaleKey, refScaleName, refScaleMode, refScaleKey]
 
