@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 sharp = '<sup>#</sup>'
 flat = '<sup>♭</sup>'
+# allKeys stores sharps and flats as one HTML enharmonic, e.g. F#/Gb.
+_ENHARMONIC_KEY = re.compile(
+        '^([A-G])' + re.escape(sharp) + '/([A-G])' + re.escape(flat) + '$')
+_PLAIN_KEY = re.compile(r'^([A-G])([#b])$')
 
 
 class ChordLevel(Enum):
@@ -88,6 +92,30 @@ class Scale:
         self.CalculateNoteNames()
         self.deleteGraphicItems()
 
+    @staticmethod
+    def canonicalKey(name):
+        """Map a plain key name onto the spelling stored in Scale.allKeys.
+
+        Find Scale types names such as 'F#' or 'Db'. allKeys stores those
+        accidentals as one HTML enharmonic ('F<sup>#</sup>/G<sup>♭</sup>').
+        Naturals and names that are already stored are returned unchanged.
+        """
+        if not isinstance(name, str) or name in Scale.allKeys:
+            return name
+        plain = _PLAIN_KEY.match(name)
+        if not plain:
+            return name
+        letter, accidental = plain.group(1), plain.group(2)
+        for stored in Scale.allKeys:
+            enharmonic = _ENHARMONIC_KEY.match(stored)
+            if not enharmonic:
+                continue
+            if accidental == '#' and letter == enharmonic.group(1):
+                return stored
+            if accidental == 'b' and letter == enharmonic.group(2):
+                return stored
+        return name
+
     @property
     def key(self):
         return self._key
@@ -98,7 +126,7 @@ class Scale:
         if newKey in (None, 'None', 'none'):
             self._key = None
         else:
-            self._key = newKey
+            self._key = Scale.canonicalKey(newKey)
         self.CalculateNoteNames()
         self.deleteGraphicItems()
 
@@ -129,7 +157,7 @@ class Scale:
             self._notes = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][:self.numOfNotes]
         else:
             # construct a chromatic list of 12 notes starting with the root
-            offset = Scale.allKeys[1:].index(self._key)
+            offset = Scale.allKeys[1:].index(Scale.canonicalKey(self._key))
             self._notes = [Scale.allKeys[1:][(i + offset) % len(Scale.allKeys[1:])] for i, x in
                            enumerate(Scale.allKeys[1:])]
             self._notes = [self.notes[i] for i in self._noteSemitonePositions[:-1]]
@@ -151,7 +179,8 @@ class Scale:
                     drawText(self.scene, centerPt - QPointF(0, 10), self.name, 14, position=Pos.CENTER, pen=pen))
             self.graphicItems.append(
                     drawText(self.scene, centerPt + QPointF(0, 10), self.mode, 14, position=Pos.CENTER, pen=pen))
-            semitoneDelta = Scale.allKeys.index(self._key) - Scale.allKeys.index(alignNote)
+            semitoneDelta = (Scale.allKeys.index(Scale.canonicalKey(self._key)) -
+                             Scale.allKeys.index(Scale.canonicalKey(alignNote)))
         else:
             semitoneDelta = 0
 
