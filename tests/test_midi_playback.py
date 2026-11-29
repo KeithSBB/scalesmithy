@@ -260,7 +260,7 @@ def test_pattern_none_is_zero_and_not_ored_in(qapp, monkeypatch):
 
 def test_default_key_sentinel_plays_without_keyerror(qapp, scene, boxes, midi_out):
     source = Path(scalesmithy.__file__).read_text()
-    assert 'self.settings.value("CurrentKey", \'None\')' in source
+    assert '_qsetting(self.settings, "CurrentKey", "None")' in source
     for label in ("none", "None"):
         boxes.clear()
         midi_out.clear()
