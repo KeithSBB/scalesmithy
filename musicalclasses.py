@@ -574,7 +574,7 @@ class Chorder():
     def drawChordKey(self, x, y):
         self.deleteGraphicItems()
         if self.symbology == ChordSymbol.RAW:
-            pass
+            return
         elif self.symbology == ChordSymbol.COMMON:
             txtgi = drawText(self.scene, QPointF(x, y), "7 = dom 7th chord", 12, Pos.RIGHT_CENTER)
         elif self.symbology == ChordSymbol.JAZZ:
