@@ -3,109 +3,31 @@ The utils module contains utility functions
 '''
 
 
-import math
-from collections import deque
-from enum import Enum
-from math import sqrt
 import logging
+import math
+from enum import Enum
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QPointF, QLineF, QRectF, QTimer
-from PyQt6.QtGui import QFont, QBrush, QPen, QPolygonF, QTransform
-from PyQt6.QtWidgets import QApplication, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem, QGraphicsEllipseItem, \
-    QGraphicsItem, QDialog, QListWidget, QVBoxLayout
+from PyQt6.QtGui import (
+    QFont, QBrush, QPen, QTransform, QColor,
+    QTextCharFormat, QTextCursor, QTextDocument,
+)
+from PyQt6.QtWidgets import (
+    QApplication, QGraphicsTextItem, QGraphicsRectItem, QGraphicsLineItem,
+    QGraphicsEllipseItem, QGraphicsItem, QDialog, QListWidget, QVBoxLayout,
+)
 
 logger = logging.getLogger(__name__)
 
-def distance_to_polygon(point, polygon):
-    min_distance = float('inf')
-    for i in range(len(polygon) - 1):
-        p1 = polygon[i]
-        p2 = polygon[i + 1]
-        # Calculate the distance from the point to the line segment p1-p2
-        distance = distance_to_segment(point, p1, p2)
-        if distance < min_distance:
-            min_distance = distance
-    return min_distance
+NOTE_NAME_COLOR = QColor("#1565c0")
+_SCENE_MARGIN = 6.0
+_ORNAMENT_W = 93.75
+_ORNAMENT_H = 91.75
+_TABLE_TOP = 484.0
+_TABLE_FLOOR = 390.0
+_TABLE_MAX_WIDTH = 560.0
 
-def distanceOfPtToLine(line, point):
-   return  math.fabs((line.y2() - line.y1())*point.x() - (line.x2() - line.x1())*point.y() +
-              line.x2() * line.y1() - line.x1() * line.y2())/line.length()
-
-
-def closes_point_on_polygon(point, polygon):
-    min_distance = float('inf')
-    for i in range(len(polygon) - 1):
-        p1 = polygon[i]
-        p2 = polygon[i + 1]
-        # Calculate the distance from the point to the line segment p1-p2
-        segment = QLineF(p1, p2)
-        polyPt = perpendicular_point_on_line(segment, point)
-        perpendictLine = QLineF(point, polyPt)
-        distance = perpendictLine.length()
-        if distance < min_distance:
-            min_distance = distance
-            perpLine = perpendictLine
-
-    return perpLine
-
-
-def perpendicular_point_on_line(line: QLineF, point: QPointF) -> QPointF:
-    # Extract coordinates
-    x1, y1 = line.p1().x(), line.p1().y()
-    x2, y2 = line.p2().x(), line.p2().y()
-    px, py = point.x(), point.y()
-
-    # Direction vector of the line
-    dx, dy = x2 - x1, y2 - y1
-
-    # Calculate the parameter `t` for the closest point on the line
-    line_length_sq = dx ** 2 + dy ** 2
-    if line_length_sq == 0:
-        # The line is a single point
-        return line.p1()
-
-    t = ((px - x1) * dx + (py - y1) * dy) / line_length_sq
-    if t < 0 or 1 < t:
-        return None
-    # Calculate the intersection point (projection)
-    proj_x = x1 + t * dx
-    proj_y = y1 + t * dy
-
-    return QPointF(proj_x, proj_y)
-
-
-
-
-
-
-def distance_to_segment(point, p1, p2):
-    dx = p2.x() - p1.x()
-    dy = p2.y() - p1.y()
-    if dx == 0 and dy == 0:
-        return (point.x() - p1.x())**2 + (point.y() - p1.y())**2
-    t = ((point.x() - p1.x()) * dx + (point.y() - p1.y()) * dy) / (dx**2 + dy**2)
-    if t < 0:
-        closest = p1
-    elif t > 1:
-        closest = p2
-    else:
-        closest = QPointF(p1.x() + t * dx, p1.y() + t * dy)
-    return (point.x() - closest.x())**2 + (point.y() - closest.y())**2
-
-def isInsidePolygon(point, polygon):
-    x, y = point
-    num_vertices = len(polygon)
-    crossings = 0
-
-    for i in range(num_vertices):
-        x1, y1 = polygon[i]
-        x2, y2 = polygon[(i + 1) % num_vertices]
-
-        if y1 <= y < y2 and (x - x1) * (y2 - y1) < (x2 - x1) * (y - y1):
-            crossings += 1
-
-    return crossings % 2 == 1
 
 def Cumulative(lists):
     cu_list = []
@@ -113,10 +35,12 @@ def Cumulative(lists):
     cu_list = [sum(lists[0:x:1]) for x in range(0, length + 1)]
     return cu_list[1:]
 
+
 def angleOfLine(line):
     dx = line.p2().x() - line.p1().x()
     dy = line.p2().y() - line.p1().y()
     return math.atan2(dy, dx)
+
 
 def quadrantAngleOfLine(line):
     dx = line.p2().x() - line.p1().x()
@@ -124,8 +48,9 @@ def quadrantAngleOfLine(line):
     if dx == 0:
         rst = math.pi / 2
     else:
-        rst = math.fabs(math.atan(dy/dx))
+        rst = math.fabs(math.atan(dy / dx))
     return rst
+
 
 class Pos(Enum):
     LEFT_CENTER = 1
@@ -134,297 +59,487 @@ class Pos(Enum):
     RADIAL_IN = 4
     RADIAL_OUT = 5
 
-class TextPentagonContainer(QPolygonF):
-    '''
-    The text pentagon is a five sided polygon that all the
-    GraphicsTextItems for a scale degree must liw within.  It
-    has specialized methods to test for GraphicsTextItem placement
-    compliance and return info to aid in readjusting the position.
-    The pentagon has named sides relative to the scale vertex position
-    and increasing clockwise: LeftExpanding, LeftRadial, Inner, RightRadial, RightExpanding
-    '''
-    def __init__(self, relchordtonepos, rt, vtxPt, centerPt, chordTextDepthFactor ):
-        '''
-        Constructor for the TextPentagonContainer class.
-        :param relchordtonepos: list of ints
-        :param rt: float - distance from centerPt to initial position of first text item (note or scale degree)
-        :param vtxPt: QPointF - scale vertex point and initial pentagon point
-        :param centerPt: QPointF - center of the scale from which all angles and distances are referenced
-        :param chordTextDepthFactor: float - a fraction less than 1 which controls how far towards centerPt
-                                                the inner pentagon points are placed.
-        '''
-        logger.debug("NEW PENTAGON CONTAINER")
-        logger.debug(f"centerPt = {centerPt.x(), centerPt.y()}")
-        self._gTxtItems = None
-        self.centerRadial = QLineF(centerPt, vtxPt)
-        self.rs = self.centerRadial.length()
-        self.a = angleOfLine(self.centerRadial)
 
-        logger.debug(f"a = {math.degrees(self.a)}")
-        self.vtxPt = vtxPt
-        logger.debug(f"vtxPt = {vtxPt}")
-        self.centerPt = centerPt
-        self.keyPt = QPointF(centerPt.x() + rt * math.cos(self.a), centerPt.y() + rt * math.sin(self.a))
-        self.chordTextDepthFactor = chordTextDepthFactor
-
-        #relAngCCW = math.radians((180 - relchordtonepos[1] * 30) / 2)
-
-        angCW = math.radians(relchordtonepos[1] * 30.0)
-        logger.debug(f"angCW = {math.degrees(angCW)}")
-        ptCW = QPointF(self.rs * math.cos(self.a - angCW) + centerPt.x(),
-                        self.rs * math.sin(self.a - angCW) + centerPt.y())
-        lineToPtCW = QLineF(vtxPt, ptCW )
-        halfLengthToCW = 0.5 * lineToPtCW.length() - 3
-        relAngToPtCW = angleOfLine(lineToPtCW)
-        logger.debug(f"halfLengthToCCW = {halfLengthToCW}")
-        ptHlCW = QPointF(vtxPt.x() + halfLengthToCW * math.cos(relAngToPtCW),
-                        vtxPt.y() + halfLengthToCW * math.sin(relAngToPtCW))
-        ptinCW = QPointF(chordTextDepthFactor * ptHlCW.x() + centerPt.x() ,
-                          chordTextDepthFactor * ptHlCW.y() + centerPt.y())
-
-        #relAngCW = math.radians(-(180 - (12 - relchordtonepos[-2]) * 30) / 2)
-        angCCW = math.radians((12 - relchordtonepos[-2]) * 30.0)
-        logger.debug(f"angCCW = {math.degrees(angCCW)}")
-        ptCCW = QPointF(self.rs * math.cos(self.a + angCCW) + centerPt.x(),
-                        self.rs * math.sin(self.a + angCCW) + centerPt.y())
-        lineToPtCCW = QLineF(vtxPt, ptCCW)
-        halfLengthToCCW = 0.5 * lineToPtCCW.length() - 3
-        relAngToPtCCW = angleOfLine(lineToPtCCW)
-        logger.debug(f"halfLengthToCW = {halfLengthToCCW}")
-        ptHlCCW = QPointF(vtxPt.x() + halfLengthToCCW * math.cos(relAngToPtCCW),
-                       vtxPt.y() + halfLengthToCCW * math.sin(relAngToPtCCW))
-        ptinCCW = QPointF(chordTextDepthFactor * ptHlCCW.x() + centerPt.x(),
-                         chordTextDepthFactor * ptHlCCW.y() + centerPt.y())
+def refresh_text_item(item):
+    """Recompute cached width, height and bounding rect after a font or text change."""
+    if hasattr(item, "refreshMetrics"):
+        item.refreshMetrics()
+        return
+    item.adjustSize()
+    item.width = item.document().idealWidth()
+    item.height = item.document().size().height()
+    item.rect = QGraphicsTextItem.boundingRect(item)
+    item.rect.setHeight(item.rect.height() - 7)
+    item.rect.setY(7.5)
 
 
+def text_scene_rect(item, pad=2.0):
+    """Unshrunk scene bounding rect of a text item, with a little padding."""
+    br = QGraphicsTextItem.boundingRect(item)
+    rect = item.mapToScene(br).boundingRect()
+    return rect.adjusted(-pad, -pad, pad, pad)
 
-        # Calculate the alignment point for initial positioning of first col = 0
-        self.leftSideAlignmentPt = QPointF( (self.keyPt.x() + halfLengthToCW * math.cos(relAngToPtCW)),
-                                            (self.keyPt.y() + halfLengthToCW * math.sin(relAngToPtCW)))
 
-        self.leftSideAlignmentAngle = angleOfLine(QLineF(self.keyPt, self.leftSideAlignmentPt))
-        self.fromPoints([vtxPt, ptHlCW, ptinCW, ptinCCW, ptHlCCW, vtxPt])
+def style_note_label(item):
+    """Apply bold to the item's own font and color it #1565c0."""
+    font = QFont(item.font())
+    font.setBold(True)
+    font.setWeight(QFont.Weight.Bold)
+    item.setFont(font)
+    item.document().setDefaultFont(font)
+    item.setDefaultTextColor(NOTE_NAME_COLOR)
+    fmt = QTextCharFormat()
+    fmt.setFont(font)
+    fmt.setForeground(NOTE_NAME_COLOR)
+    cursor = item.textCursor()
+    cursor.select(QTextCursor.SelectionType.Document)
+    cursor.mergeCharFormat(fmt)
+    cursor.clearSelection()
+    item.setTextCursor(cursor)
+    refresh_text_item(item)
+    item.setZValue(10)
 
-    def fromPoints(self, points):
-        if len(points) != 6:
-            raise Exception("TextPentagonContainer must have 6 points listed clockwise starting at the scale vertex.  ")
 
-        super().__init__(points)
-        self.sides = {"LeftExpanding":QLineF(self.value(0), self.value(1)),
-                        "LeftRadial":QLineF(self.value(1), self.value(2)),
-                        "Inner":QLineF(self.value(2), self.value(3)),
-                        "RightRadial":QLineF(self.value(3), self.value(4)),
-                        "RightExpanding":QLineF(self.value(4), self.value(5))}
+def _item_scene(item):
+    """Return the scene for an item, even if it shadows QGraphicsItem.scene()."""
+    scene = getattr(item, "scene", None)
+    if callable(scene):
+        scene = scene()
+    return scene
 
-    def closestPointOnPolygon(self, abadPt):
-        min_distance = float('inf')
-        perpLine = None
-        polyside = None
-        for aSide in self.sides:
-            segment = self.sides[aSide]
-            polyPt = perpendicular_point_on_line(segment, abadPt)
-            if polyPt is None:
-                continue
-            perpendictLine = QLineF(abadPt, polyPt)
-            distance = perpendictLine.length()
-            if distance < min_distance:
-                min_distance = distance
-                perpLine = perpendictLine
-                polyside = aSide
 
-        return perpLine, polyside
+def _item_alive(item):
+    try:
+        return item is not None and _item_scene(item) is not None
+    except RuntimeError:
+        return False
 
-    def graphicTxtItemCompliance(self, gti):
-        badPts = []
-        perpLine = None
-        polyside = None
-        for apt in gti.getPoints():
-            if not self.containsPoint(apt, Qt.FillRule.OddEvenFill):
-                #logger.debug(f"bad point {apt} for {gti.toPlainText()}")
-                badPts.append(apt)
-            else:
-                pass
-                #logger.debug(f"Good point {apt} for {gti.toPlainText()}")
-        if len(badPts) > 0:
-            worsedist = 0
-            for abadPt in badPts:
-                # Need to find which side of te polygon
-                # this point is outside
-                aLine, polyside = self.closestPointOnPolygon(abadPt)
-                if aLine is None:
-                    continue
 
-                if aLine.length() > worsedist:
-                    worsedist = aLine.length()
-                    perpLine = aLine
-        if perpLine is None:
-            contained = True
+def _visible(item):
+    return _item_alive(item) and item.isVisible()
+
+
+def _is_small_ellipse(item):
+    if not isinstance(item, QGraphicsEllipseItem) or not _visible(item):
+        return False
+    r = item.boundingRect()
+    return max(r.width(), r.height()) <= 24
+
+
+def _corner_rects(scene):
+    r = scene.sceneRect()
+    w, h = _ORNAMENT_W, _ORNAMENT_H
+    return [
+        QRectF(r.left(), r.bottom() - h, w, h),
+        QRectF(r.right() - w, r.bottom() - h, w, h),
+        QRectF(r.left(), r.top(), w, h),
+        QRectF(r.right() - w, r.top(), w, h),
+    ]
+
+
+def _scene_safe_rect(scene):
+    return scene.sceneRect().adjusted(_SCENE_MARGIN, _SCENE_MARGIN, -_SCENE_MARGIN, -_SCENE_MARGIN)
+
+
+def _clear_leaders(scale):
+    if scale is None:
+        return
+    kept = []
+    for item in list(getattr(scale, "graphicItems", []) or []):
+        if getattr(item, "is_leader", False):
+            if _item_alive(item):
+                _item_scene(item).removeItem(item)
         else:
-            contained = False
-        return contained, polyside, perpLine
-
-    @property
-    def gTxtItems(self):
-        return self._gTxtItems
-
-    @gTxtItems.setter
-    def gTxtItems(self, q):
-        self._gTxtItems = q
+            kept.append(item)
+    scale.graphicItems = kept
 
 
-    def getGTxtItems(self, ring, col):
-        rst = []
-        for gti in self.gTxtItems:
-            if gti.ring == ring:
-                if col is not None:
-                    if gti.col == col:
-                        rst.append(gti)
-                else:
-                    rst.append(gti)
-        if len(rst) == 0:
-            rst = [None]
-        return rst
+def _collect_from(*groups):
+    items = []
+    for group in groups:
+        if not group:
+            continue
+        items.extend(group)
+    return items
 
-    def layoutGrphTxtItems(self):
-        '''
-        This method lays out the graphic text items.
-        It uses an iterative method after initial positioning
-        '''
-        
-        # The first agi is the scale degree note or roman numeral
-        innerAgi = self._gTxtItems[0]
-        innerAgi.ring = 0
-        innerAgi.col = 0
-        logger.debug(f"======= {innerAgi.toPlainText()} initial position set to {innerAgi.centerPos()}=======")
-        
-        # Layout controls
-        newring = True
-        agi = None
-        indx = 1
-        while indx < len(self._gTxtItems):
-            # Either re-layout last agi (usually at higher ring)
-            # or pop the next agi
-            if agi is None:
-                # Get the next agi to layout
-                agi = self._gTxtItems[indx]
-                agi.polycont = self
-            
-            # set the proper ring and col    
-            if newring:
-                if agi.col == 0:
-                    agi.ring = agi.ring + 1
-                else:
-                    agi.ring = self._gTxtItems[indx-1].ring + 1
-                agi.col = 0
-                newring = False
-                if agi.ring > 5:
-                    logger.debug(f"******* Too many rings for {agi.toPlainText()}, breaking out")
-                    break
-            else:
-                agi.ring = self._gTxtItems[indx-1].ring
-                agi.col = self._gTxtItems[indx-1].col + 1
-          
-            # Calculate the initial position of the next text item
-            # If agi.col == 0 then the innerAgi and the pentagon are the references
-            # otherwise its the lastAgi and the closest inner ring GI
-            if agi.col == 0:
-                innerAgi = self.getGTxtItems(agi.ring - 1, col=0)[0]
-                if innerAgi is None:
-                    logger.debug(f"No innerAgi found for {agi.toPlainText()} ring {agi.ring} col {agi.col}")
-                    break
-                logger.debug(f"innerAgi {innerAgi.toPlainText()} ring {innerAgi.ring} col {innerAgi.col}")
-                agi.setCenterPos(innerAgi.centerPos())
-                logger.debug(f"{agi.toPlainText()} initial position set to {agi.centerPos()} = {innerAgi.centerPos()}")
-                refdist = innerAgi.centerToEdgeTowardsRefPt(self.leftSideAlignmentPt)
-                agiDist = agi.centerToEdgeTowardsRefPt(self.leftSideAlignmentPt)
-                deltaDist = agiDist + refdist
-                dx = deltaDist * math.cos(self.leftSideAlignmentAngle)
-                dy = deltaDist * math.sin(self.leftSideAlignmentAngle)
-                agi.moveBy(dx, dy)
-                logger.debug(f"move by {dx} {dy} for {agi.toPlainText()} in ring {agi.ring} col {agi.col}")
-                col = 1
-            elif agi.col > 0:
-                candidates = self.getGTxtItems(agi.ring - 1, None)
-                for acan in candidates:
-                    logger.debug(f"candidate {acan.toPlainText()} ring {acan.ring} col {acan.col}")
 
-                #Need to first move agi to perpendicular from lastapi
-                lastAgi = self._gTxtItems[indx - 1]
-                lastRadial = QLineF(self._gTxtItems[0].centerPos(), lastAgi.centerPos())
-                angOfPerpLine = angleOfLine(lastRadial) - math.pi / 2
-                distguess = lastAgi.width + agi.width
-                newPos = QPointF(distguess * math.cos(angOfPerpLine)+lastAgi.centerPos().x(),
-                                 distguess * math.sin(angOfPerpLine)+lastAgi.centerPos().y())
-                agi.setCenterPos(newPos)
+def _fits(item, text_rects, node_items, line_items, reserved_rects, scene_rect, ignore=None):
+    rect = text_scene_rect(item, pad=2)
+    if not scene_rect.contains(rect):
+        return False
+    for reserved in reserved_rects:
+        if rect.intersects(reserved):
+            return False
+    for other in text_rects:
+        if rect.intersects(other):
+            return False
+    for other in node_items:
+        if other is ignore or not _visible(other):
+            continue
+        if item.collidesWithItem(other):
+            return False
+    for other in line_items:
+        if other is ignore or not _visible(other):
+            continue
+        if item.collidesWithItem(other):
+            return False
+    return True
 
-                #find closest GItem in inner ring
-                innerAgi = min(candidates, key=lambda x: x.centerToEdgeTowardsRefPt(agi.centerPos()))
-                logger.debug(f"innerAgi {innerAgi.toPlainText()} ring {innerAgi.ring} col {innerAgi.col}")
 
-            logger.debug(f"======= {agi.toPlainText()} initial position set to {agi.centerPos()}=======")
-            
-            # == the iterative fitting takes place here in this while loop ==
-            trys = 0
-            fit = False
-            while not fit:
-                if trys > 10:
-                    logger.debug(f"******* Too many tries for {agi.toPlainText()}, breaking out")
-                    break
-                ideal1 = (agi.centerToEdgeTowardsRefPt( innerAgi.centerPos()) +
-                          innerAgi.centerToEdgeTowardsRefPt(agi.centerPos()))
-                actual1 = QLineF(agi.centerPos(), innerAgi.centerPos())
-                dpt1 = (actual1.length() - ideal1)
-                logger.debug(f"ideal1 {ideal1} actual1 {actual1.length()} dpt1 {dpt1}")
-                if math.fabs(dpt1) > 1: #fuzzy compare, if less than one do nothing
-                    a1 = angleOfLine(actual1)
-                    # print(f"refgi1: angle {a1} and move by {dpt1}")
-                    agi.moveBy(dpt1 * math.cos(a1), dpt1 * math.sin(a1))
-                    logger.debug(f"move by {dpt1} for {agi.toPlainText()} in ring {agi.ring} col {agi.col}")
+def _interval_outer_radius(center, angle, chrome_radius, chrome_items):
+    ux, uy = math.cos(angle), math.sin(angle)
+    outer = chrome_radius + 10
+    for item in chrome_items or []:
+        if not isinstance(item, QGraphicsTextItem) or not _visible(item):
+            continue
+        rect = text_scene_rect(item, pad=0)
+        for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+            dx = corner.x() - center.x()
+            dy = corner.y() - center.y()
+            if dx * ux + dy * uy <= 0:
+                continue
+            outer = max(outer, math.hypot(dx, dy))
+    return outer
 
-                if agi.col == 0:
-                    contained, polyside, actual2 = self.graphicTxtItemCompliance(agi)
-                    if contained:
-                        dpt2 = 0
-                    else:
-                        dpt2 = actual2.length()
-                        logger.debug(f"Iterative loop: graphical text item {agi.toPlainText()} out on {polyside}")
 
-                else:
-                    ideal2 = (agi.centerToEdgeTowardsRefPt(
-                            lastAgi.centerPos()) + lastAgi.centerToEdgeTowardsRefPt(agi.centerPos()))
-                    actual2 = QLineF(agi.centerPos(), lastAgi.centerPos())
-                    dpt2 = (actual2.length() - ideal2)
+def _place_note_outside(item, group, center, chrome_radius, chrome_items,
+                        text_rects, node_items, reserved_rects, scene_rect):
+    angle = group["angle"]
+    ux, uy = math.cos(angle), math.sin(angle)
+    px, py = -uy, ux
+    start_r = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
+    start_r += 4 + item.document().size().height() / 2
+    candidates = []
+    # Search a little inward as well as outward so a wide header table
+    # cannot force a note further out into the title band.
+    for dr in range(-48, 90, 3):
+        radius = start_r + dr
+        if radius < chrome_radius + 8:
+            continue
+        for tang in (0, 8, -8, 16, -16, 24, -24, 36, -36, 48, -48, 64, -64,
+                     80, -80, 110, -110, 150, -150, 200, -200, 230, -230,
+                     260, -260, 290, -290, 320, -320):
+            cx = center.x() + ux * radius + px * tang
+            cy = center.y() + uy * radius + py * tang
+            cost = abs(dr) + (0 if dr <= 0 else 0.5 * dr) + 0.25 * abs(tang)
+            candidates.append((cost, cx, cy))
+    candidates.sort()
+    fallback = None
+    for cost, cx, cy in candidates:
+        item.setCenterPos(QPointF(cx, cy))
+        if _fits(item, text_rects, node_items, [], reserved_rects, scene_rect):
+            text_rects.append(text_scene_rect(item, pad=2))
+            return
+        rect = text_scene_rect(item, pad=2)
+        hits_reserved = any(rect.intersects(r) for r in reserved_rects)
+        if scene_rect.contains(rect) and not hits_reserved:
+            if fallback is None or cost < fallback[0]:
+                fallback = (cost, cx, cy)
+    if fallback is not None:
+        item.setCenterPos(QPointF(fallback[1], fallback[2]))
+    else:
+        # Stay out of the header if at all possible, even if another obstacle remains.
+        least = None
+        for cost, cx, cy in candidates:
+            item.setCenterPos(QPointF(cx, cy))
+            rect = text_scene_rect(item, pad=2)
+            if not scene_rect.contains(rect):
+                continue
+            inter = 0.0
+            for reserved in reserved_rects:
+                if rect.intersects(reserved):
+                    hit = rect.intersected(reserved)
+                    inter += hit.width() * hit.height()
+            if least is None or inter < least[0] or (inter == least[0] and cost < least[1]):
+                least = (inter, cost, cx, cy)
+        if least is not None:
+            item.setCenterPos(QPointF(least[2], least[3]))
+        else:
+            item.setCenterPos(QPointF(center.x() + ux * start_r, center.y() + uy * start_r))
+    text_rects.append(text_scene_rect(item, pad=2))
 
-                if math.fabs(dpt2) > 1:
-                    a2 = angleOfLine(actual2)
-                    agi.moveBy(dpt2 * math.cos(a2), dpt2 * math.sin(a2))
-                    logger.debug(f"move by {dpt2} for {agi.toPlainText()} in ring {agi.ring} col {agi.col}")
 
-                if math.fabs(dpt1) < 1 and math.fabs(dpt2) < 1:
-                    fit = True
-                trys += 1
+def _place_chord(item, group, text_rects, node_items, line_items, reserved_rects, scene_rect):
+    vtx = group["vtx"]
+    angle = group["angle"]
+    rs = group["rs"]
+    ux, uy = math.cos(angle), math.sin(angle)
+    px, py = -uy, ux
+    node_clear = 14
+    max_in = max(24, int(rs * 0.72))
+    candidates = []
+    for inward in range(0, max_in, 4):
+        for tang in (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 42, -42):
+            cx = vtx.x() - ux * (node_clear + inward) + px * tang
+            cy = vtx.y() - uy * (node_clear + inward) + py * tang
+            cost = inward * inward + 1.4 * tang * tang
+            candidates.append((cost, cx, cy))
+    candidates.sort()
+    for _, cx, cy in candidates:
+        item.setCenterPos(QPointF(cx, cy))
+        if _fits(item, text_rects, node_items, line_items, reserved_rects, scene_rect):
+            text_rects.append(text_scene_rect(item, pad=2))
+            return _maybe_leader(item, group)
+    item.setCenterPos(QPointF(
+        vtx.x() - ux * (node_clear + 20),
+        vtx.y() - uy * (node_clear + 20),
+    ))
+    text_rects.append(text_scene_rect(item, pad=2))
+    return _maybe_leader(item, group)
 
-            # check if inside pentagon container, if not start over with newring = True
-            contained, polyside, actual2 = self.graphicTxtItemCompliance(agi)
-            if not contained:
-                if polyside is not None:
-                    if polyside == "RightExpanding" or polyside == "RightRadial":
-                        if agi.col == 0:
-                            logger.debug(f">>>>>Item {agi.toPlainText()} will not fit on {polyside} side, already col = 0, give up")
-                            break
-                        else:
-                            newring = True
-                            logger.debug(f">>>>> Item {agi.toPlainText()}will not fit on {polyside} side, going to ring {agi.ring + 1} and try again")
-                    else:
-                        logger.debug(f">>>>>WARNING: Item {agi.toPlainText()} will not fit on {polyside} side")
-                        break
-                else:
-                    logger.debug(f">>>>>ERROR: polyside for item {agi.toPlainText()} could not be determined.")
-                    break
-            else:
-                logger.debug(f"{agi.toPlainText()} was successfully placed inside pentagon")
-                indx += 1
-                agi = None
+
+def _maybe_leader(item, group):
+    vtx = group["vtx"]
+    center = group["center"]
+    c = item.centerPos()
+    if math.hypot(c.x() - vtx.x(), c.y() - vtx.y()) < 36:
+        return None
+    ux, uy = math.cos(group["angle"]), math.sin(group["angle"])
+    off = abs((c.x() - center.x()) * uy - (c.y() - center.y()) * ux)
+    if off < 14:
+        return None
+    rect = text_scene_rect(item, pad=0)
+    px = min(max(vtx.x(), rect.left()), rect.right())
+    py = min(max(vtx.y(), rect.top()), rect.bottom())
+    if math.hypot(px - vtx.x(), py - vtx.y()) < 8:
+        return None
+    pen = QPen(item.defaultTextColor())
+    pen.setWidthF(0.8)
+    pen.setStyle(Qt.PenStyle.DashLine)
+    leader = QGraphicsLineItem(QLineF(vtx, QPointF(px, py)))
+    leader.setPen(pen)
+    leader.setZValue(1)
+    leader.is_leader = True
+    _item_scene(item).addItem(leader)
+    scale = group.get("scale")
+    if scale is not None:
+        scale.graphicItems.append(leader)
+    return leader
+
+
+def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
+                        title_items=None, extra_items=None, center=None,
+                        chrome_radius=300):
+    """Place primary note names outside the circle and pack chord labels.
+
+    Notes are one per slot, taken from the primary scale, in bold blue.
+    Chord labels from both scales are placed by a greedy bounding-box pass.
+    """
+    _clear_leaders(primary)
+    _clear_leaders(ref)
+
+    groups = list(getattr(primary, "labelGroups", []) or [])
+    if ref is not None:
+        groups.extend(getattr(ref, "labelGroups", []) or [])
+
+    if center is None:
+        if groups:
+            center = groups[0]["center"]
+        else:
+            center = QPointF(0, 20)
+
+    for group in groups:
+        items = [it for it in group.get("items", []) if _item_alive(it)]
+        group["items"] = items
+        for item in items:
+            item.setZValue(10)
+        if not items:
+            continue
+        note = items[0]
+        if group.get("is_ref"):
+            note.setVisible(False)
+        else:
+            note.setVisible(True)
+            style_note_label(note)
+
+    scene_rect = _scene_safe_rect(scene)
+    reserved = _corner_rects(scene)
+    title_union = QRectF()
+    for item in title_items or []:
+        if not _visible(item):
+            continue
+        if isinstance(item, QGraphicsTextItem):
+            r = text_scene_rect(item, pad=2)
+        else:
+            r = item.sceneBoundingRect().adjusted(-2, -2, 2, 2)
+        title_union = r if title_union.isNull() else title_union.united(r)
+    if not title_union.isNull():
+        reserved.append(title_union.adjusted(-4, -4, 4, 4))
+    all_items = _collect_from(
+        chrome_items,
+        getattr(primary, "graphicItems", None),
+        getattr(ref, "graphicItems", None) if ref is not None else None,
+        title_items,
+        extra_items,
+    )
+    node_items = [it for it in all_items if _is_small_ellipse(it)]
+    line_items = [
+        it for it in all_items
+        if isinstance(it, QGraphicsLineItem) and _visible(it) and not getattr(it, "is_leader", False)
+    ]
+
+    movable = set()
+    for group in groups:
+        movable.update(group.get("items", []))
+    text_rects = []
+    for item in all_items:
+        if not isinstance(item, QGraphicsTextItem) or not _visible(item):
+            continue
+        if item in movable:
+            continue
+        text_rects.append(text_scene_rect(item, pad=2))
+
+    for group in groups:
+        items = group.get("items") or []
+        if group.get("is_ref") or not items:
+            continue
+        _place_note_outside(
+            items[0], group, center, chrome_radius, chrome_items,
+            text_rects, node_items, reserved, scene_rect,
+        )
+
+    for group in groups:
+        for item in (group.get("items") or [])[1:]:
+            if not _visible(item):
+                continue
+            refresh_text_item(item)
+            _place_chord(item, group, text_rects, node_items, line_items, reserved, scene_rect)
+
+
+def _text_box(text, font, wrap_width=None):
+    doc = QTextDocument()
+    doc.setDocumentMargin(0)
+    doc.setDefaultFont(font)
+    doc.setPlainText(text or "")
+    if wrap_width is not None:
+        doc.setTextWidth(wrap_width)
+    else:
+        doc.setTextWidth(-1)
+    return doc.idealWidth(), doc.size().height()
+
+
+def _table_font(size, bold=False):
+    font = QFont("[bold]")
+    font.setPointSize(size)
+    font.setBold(bold)
+    if bold:
+        font.setWeight(QFont.Weight.Bold)
+    return font
+
+
+def draw_family_mode_table(scene, family, mode, ref_family=None, ref_mode=None, size=16):
+    """Draw a horizontally centered Family/Mode table at the top of the scene.
+
+    Returns (items, primary_family_item, primary_mode_item).
+    """
+    rows = [("Family", "Mode", Qt.GlobalColor.black, True)]
+    rows.append((family, mode, Qt.GlobalColor.black, False))
+    if ref_family:
+        rows.append((ref_family, ref_mode, Qt.GlobalColor.red, False))
+
+    last = None
+    for try_size in (size, 15, 14, 13, 12, 11, 10):
+        items, family_gi, mode_gi, bounds = _try_family_mode_table(scene, rows, try_size)
+        last = (items, family_gi, mode_gi)
+        if bounds.width() <= _TABLE_MAX_WIDTH + 1 and bounds.top() >= _TABLE_FLOOR:
+            return items, family_gi, mode_gi
+        for item in items:
+            if _item_alive(item):
+                _item_scene(item).removeItem(item)
+    return last
+
+
+def _set_unshrunk_center(item, pt):
+    br = QGraphicsTextItem.boundingRect(item)
+    item.setPos(pt - item.xfm.map(br.center()))
+
+
+def _try_family_mode_table(scene, rows, size):
+    header_font = _table_font(size, bold=True)
+    body_font = _table_font(size, bold=False)
+    gap = 24
+    fam_w = 0
+    mode_w = 0
+    fonts = []
+    for left, right, _color, is_header in rows:
+        font = header_font if is_header else body_font
+        fonts.append(font)
+        fam_w = max(fam_w, _text_box(left, font)[0])
+        mode_w = max(mode_w, _text_box(right, font)[0])
+    total = fam_w + mode_w + gap
+    wrapped = total > _TABLE_MAX_WIDTH
+    if wrapped:
+        wrap_budget = _TABLE_MAX_WIDTH - gap
+        share = fam_w / (fam_w + mode_w) if (fam_w + mode_w) else 0.5
+        fam_w = max(120, wrap_budget * share)
+        mode_w = wrap_budget - fam_w
+        total = fam_w + mode_w + gap
+
+    table_left = -total / 2
+    fam_cx = table_left + fam_w / 2
+    mode_cx = table_left + fam_w + gap + mode_w / 2
+
+    items = []
+    family_gi = None
+    mode_gi = None
+    y_top = _TABLE_TOP
+    underline_y = None
+    for i, (left_text, right_text, color, is_header) in enumerate(rows):
+        font = fonts[i]
+        fam_wrap = fam_w if wrapped else None
+        mode_wrap = mode_w if wrapped else None
+        left_item = _make_cell(scene, QPointF(fam_cx, 0), left_text, font, QColor(color), fam_wrap)
+        right_item = _make_cell(scene, QPointF(mode_cx, 0), right_text, font, QColor(color), mode_wrap)
+        union = text_scene_rect(left_item, pad=0).united(text_scene_rect(right_item, pad=0))
+        # Scene y grows downward in Qt, but the view flips it: larger y is visually higher.
+        shift = y_top - union.bottom()
+        left_item.moveBy(0, shift)
+        right_item.moveBy(0, shift)
+        union.translate(0, shift)
+        items.extend([left_item, right_item])
+        if i == 1:
+            family_gi = left_item
+            mode_gi = right_item
+        if i == 0:
+            underline_y = union.top() - 2
+            y_top = underline_y - 6
+        else:
+            y_top = union.top() - 8
+    if underline_y is not None:
+        pen = QPen(QColor(Qt.GlobalColor.black))
+        pen.setWidthF(1)
+        line = QGraphicsLineItem(QLineF(QPointF(table_left, underline_y),
+                                        QPointF(table_left + total, underline_y)))
+        line.setPen(pen)
+        line.setZValue(9)
+        scene.addItem(line)
+        items.append(line)
+    bounds = QRectF()
+    for item in items:
+        if isinstance(item, QGraphicsTextItem):
+            r = text_scene_rect(item, pad=0)
+        else:
+            r = item.sceneBoundingRect()
+        bounds = r if bounds.isNull() else bounds.united(r)
+    return items, family_gi, mode_gi, bounds
+
+
+def _make_cell(scene, pt, text, font, color, wrap_width=None):
+    # GraphicsTextItem is defined later in this module; this runs at call time.
+    item = GraphicsTextItem(scene, text, font, color)
+    item.document().setDocumentMargin(0)
+    scene.addItem(item)
+    if wrap_width is not None:
+        item.setTextWidth(wrap_width)
+        item.document().setTextWidth(wrap_width)
+    else:
+        # Do not call adjustSize(); Qt's adjustSize assigns a wrap width
+        # that can break a long family name onto two lines.
+        item.setTextWidth(-1)
+        item.document().setTextWidth(-1)
+    _set_unshrunk_center(item, pt)
+    item.setZValue(10)
+    return item
 
 class GraphicsTextItem(QGraphicsTextItem):
     def __init__(self, scene,  text, font, tcolor, parent=None):
@@ -508,6 +623,15 @@ class GraphicsTextItem(QGraphicsTextItem):
 
     def setCenterPos(self, pos):
         self.setPos(pos - self.xfm.map(self.boundingRect().center()))
+        self.debugBoundingRect()
+
+    def refreshMetrics(self):
+        self.adjustSize()
+        self.width = self.document().idealWidth()
+        self.height = self.document().size().height()
+        self.rect = QGraphicsTextItem.boundingRect(self)
+        self.rect.setHeight(self.rect.height() - 7)
+        self.rect.setY(7.5)
         self.debugBoundingRect()
 
     # def pos(self):
@@ -664,7 +788,11 @@ class GraphicsTextItemDropDown(GraphicsTextItem):
                     self.rect = super().boundingRect()
                     self.debugBoundingRect()
                     self.setToolTip(self.textlist[dialog.index][1])
-                    self.polycont.layoutGrphTxtItems()
+                    window = self._ownerWindow()
+                    if window is not None and hasattr(window, "layoutScaleLabels"):
+                        window.layoutScaleLabels()
+                    elif getattr(self, "polycont", None) is not None:
+                        self.polycont.layoutGrphTxtItems()
             finally:
                 dialog.deleteLater()
                 self.chrddlg = None

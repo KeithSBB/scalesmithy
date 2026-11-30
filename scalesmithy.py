@@ -47,7 +47,7 @@ logger = setup_logger(
 
 
 from musicalclasses import Scale, Chorder, StradellaBass, ChordLevel, ChordSymbol, MidiPattern
-from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem
+from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem, layout_scale_labels, draw_family_mode_table
 
 
 def _in_site_packages(path):
@@ -935,6 +935,7 @@ class MainWindow(QMainWindow):
         # scale and mode titles
         self.scaleFamilyGI = None
         self.modeGI = None
+        self.titleItems = []
 
         # set the graphics scene size and the app window size
         self.scene = QGraphicsScene(-420, -490, 840, 980)
@@ -1415,9 +1416,12 @@ class MainWindow(QMainWindow):
         if self.refScale:
             self.refScale.deleteGraphicItems()
             self.refScale = None
+            self.drawTitle()
 
     def setRef(self):
-        self.clearRef()
+        if self.refScale:
+            self.refScale.deleteGraphicItems()
+            self.refScale = None
         refScaleName = copy.deepcopy(self.primaryScale.name)
         refScaleMode = copy.deepcopy(self.primaryScale.mode)
         refScaleKey = copy.deepcopy(self.primaryScale.key)
@@ -1425,6 +1429,7 @@ class MainWindow(QMainWindow):
         self.refScale.mode = refScaleMode
         self.refScale.key = refScaleKey
         self.drawRefScale()
+        self.drawTitle()
 
     def swapRef(self):
         tmp = self.primaryScale
@@ -1548,21 +1553,33 @@ class MainWindow(QMainWindow):
 
 
     def drawTitle(self):
-        if  self.scaleFamilyGI:
-            self.scene.removeItem(self.scaleFamilyGI)
-            del self.scaleFamilyGI
+        for item in list(self.titleItems or []):
+            if item is not None:
+                try:
+                    scene = item.scene() if callable(getattr(item, "scene", None)) else getattr(item, "scene", None)
+                    if scene is not None:
+                        self.scene.removeItem(item)
+                except RuntimeError:
+                    pass
+        self.titleItems = []
+        self.scaleFamilyGI = None
+        self.modeGI = None
 
-        self.scaleFamilyGI = drawText(self.scene, QPointF(-380, 440), f"Family: {self.primaryScale.name}", size=20,
-                                          position=Pos.LEFT_CENTER)
+        ref_name = self.refScale.name if self.refScale else None
+        ref_mode = self.refScale.mode if self.refScale else None
+        items, family_gi, mode_gi = draw_family_mode_table(
+            self.scene,
+            self.primaryScale.name,
+            self.primaryScale.mode,
+            ref_name,
+            ref_mode,
+        )
+        self.titleItems = items
+        self.scaleFamilyGI = family_gi
+        self.modeGI = mode_gi
 
-        if  self.modeGI:
-            self.scene.removeItem(self.modeGI)
-            del self.modeGI
-
-        self.modeGI = drawText(self.scene, QPointF(-380, 410), f"Mode: {self.primaryScale.mode}", size=20,
-                                   position=Pos.LEFT_CENTER)
-        
         self.chorder.drawChordKey(380, 410)
+        self.layoutScaleLabels()
 
     def drawChromCircle(self, centerPt=QPointF(0,0), dia=600, pen=None):
         "this method draws the chromatic circle with intervals identified"
@@ -1575,7 +1592,7 @@ class MainWindow(QMainWindow):
         self.chromeCircleGraphics = []
 
         r = dia / 2
-        rt = r + 10  # radial offset for adding text outside circle
+        rt = r + 16  # radial offset so interval names clear the 20px nodes
         ndia = 20  # note diameter
 
         intervals = ["Root", "min 2nd", "Maj 2nd", "min 3rd", "Maj 3rd", "Perfect\n 4th", "Tritone", "Perfect\n 5th",
@@ -1620,6 +1637,23 @@ class MainWindow(QMainWindow):
 
         if self.refScale:
             self.drawRefScale()
+        self.layoutScaleLabels()
+
+    def layoutScaleLabels(self):
+        extras = []
+        if getattr(self, "chorder", None) is not None:
+            extras.extend(self.chorder.graphicItems)
+        if getattr(self, "stradella", None) is not None:
+            extras.extend(self.stradella.graphicItems)
+        layout_scale_labels(
+            self.scene,
+            self.primaryScale,
+            self.refScale,
+            chrome_items=self.chromeCircleGraphics,
+            title_items=getattr(self, "titleItems", None),
+            extra_items=extras,
+            center=self.scaleCenterPt,
+        )
 
     def drawRefScale(self):
         # check that a key is selected
@@ -1637,8 +1671,7 @@ class MainWindow(QMainWindow):
         self.refScale.drawScale(self.scaleCenterPt,
                                 rmax,
                                 angOffset, pen, self.chordNameLevel,
-                                self.chorder, alignNote=self.primaryScale.key,
-                                chordTextDepthFactor=0.50)
+                                self.chorder, alignNote=self.primaryScale.key)
 
     def print(self):
         printer = QPrinter()
