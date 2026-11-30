@@ -2,14 +2,13 @@
 from PyQt6.QtWidgets import QGraphicsEllipseItem, QGraphicsTextItem
 
 from musicalclasses import ChordLevel, Scale
-from scalesmithy import RootPosition
 from test_find_scale import qapp, window  # noqa: F401
 from utils import text_scene_rect
 
 
 def _setup_repro(window, with_ref=False):
-    window.rootPos = RootPosition.R12
-    window.angOffset = float(RootPosition.R12.value)
+    # Match the official repro: no Stradella bass overlay.
+    window.showStradella = False
     name = "Double Harmonic Major"
     window.primaryScale.deleteGraphicItems()
     window.primaryScale = Scale(name, window.scales[name], window.scene)

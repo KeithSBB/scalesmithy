@@ -952,7 +952,7 @@ class MainWindow(QMainWindow):
         if len(self.scales) == 0:
             self.scales = self.defaultScales()
 
-        self.scaleCenterPt = QPointF(0, 20)
+        self.scaleCenterPt = QPointF(0, -40)
 
         self.primaryScale = Scale(priScaleName, self.scales[priScaleName], self.scene)
         self.primaryScale.mode = priScaleMode

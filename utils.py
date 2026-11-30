@@ -10,7 +10,7 @@ from enum import Enum
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QPointF, QLineF, QRectF, QTimer
 from PyQt6.QtGui import (
-    QFont, QBrush, QPen, QTransform, QColor,
+    QFont, QFontInfo, QFontDatabase, QBrush, QPen, QTransform, QColor,
     QTextCharFormat, QTextCursor, QTextDocument,
 )
 from PyQt6.QtWidgets import (
@@ -24,9 +24,14 @@ NOTE_NAME_COLOR = QColor("#1565c0")
 _SCENE_MARGIN = 6.0
 _ORNAMENT_W = 93.75
 _ORNAMENT_H = 91.75
-_TABLE_TOP = 484.0
-_TABLE_FLOOR = 390.0
+_TABLE_TOP = 458.0  # visual top; leaves a margin below scene y=490
+_TABLE_FLOOR = 360.0  # keep the table above the top note ring
 _TABLE_MAX_WIDTH = 560.0
+# Notes stay on or just beside their own radial, just past the interval label.
+_NOTE_MAX_TANG = 40.0
+_NOTE_MAX_EXTRA_R = 18.0
+_TABLE_TOP_MARGIN = 32.0
+
 
 
 def Cumulative(lists):
@@ -80,20 +85,74 @@ def text_scene_rect(item, pad=2.0):
     return rect.adjusted(-pad, -pad, pad, pad)
 
 
-def style_note_label(item):
-    """Apply bold to the item's own font and color it #1565c0."""
-    font = QFont(item.font())
+def _family_has_bold(family):
+    if not family:
+        return False
+    try:
+        styles = [s.lower() for s in QFontDatabase.styles(family)]
+    except Exception:
+        return False
+    return any("bold" in s or s in ("black", "heavy") for s in styles)
+
+
+def bold_app_font(base):
+    """Bold version of the app font, or a bold-capable fallback if it has no bold face.
+
+    QFont('[bold]') is a placeholder. On some machines it substitutes a family
+    with no real bold (or a very light display face), so setBold() does nothing
+    visible. Prefer the resolved family when it has a Bold style; otherwise use
+    a sturdy serif/sans that is commonly installed (Liberation, DejaVu, Noto).
+    """
+    point = base.pointSize() if base.pointSize() > 0 else 14
+    raw = base.family() or ""
+    resolved = QFontInfo(base).family() or ""
+    families = []
+    # The placeholder name '[bold]' is not a real family; skip a lucky
+    # substitute if we can use a known bold-capable workhorse instead.
+    if raw != "[bold]" and _family_has_bold(resolved):
+        families.append(resolved)
+    elif raw != "[bold]" and _family_has_bold(raw):
+        families.append(raw)
+    families.extend([
+        "Liberation Serif", "DejaVu Serif", "Noto Serif",
+        "Liberation Sans", "DejaVu Sans", "Noto Sans",
+    ])
+    seen = set()
+    for family in families:
+        if not family or family in seen:
+            continue
+        seen.add(family)
+        font = QFont(family)
+        font.setPointSize(point)
+        font.setBold(True)
+        font.setWeight(QFont.Weight.Bold)
+        if "Bold" in QFontDatabase.styles(family):
+            font.setStyleName("Bold")
+        info = QFontInfo(font)
+        if info.bold() or info.weight() >= int(QFont.Weight.Bold):
+            font.setFamily(info.family())
+            return font
+    font = QFont(base)
+    font.setPointSize(point)
     font.setBold(True)
     font.setWeight(QFont.Weight.Bold)
+    return font
+
+
+def style_note_label(item):
+    """Apply a real bold face and color the note #1565c0."""
+    font = bold_app_font(item.font())
     item.setFont(font)
     item.document().setDefaultFont(font)
     item.setDefaultTextColor(NOTE_NAME_COLOR)
     fmt = QTextCharFormat()
     fmt.setFont(font)
+    fmt.setFontFamilies([font.family()])
+    fmt.setFontWeight(QFont.Weight.Bold)
     fmt.setForeground(NOTE_NAME_COLOR)
     cursor = item.textCursor()
     cursor.select(QTextCursor.SelectionType.Document)
-    cursor.mergeCharFormat(fmt)
+    cursor.setCharFormat(fmt)
     cursor.clearSelection()
     item.setTextCursor(cursor)
     refresh_text_item(item)
@@ -210,51 +269,48 @@ def _place_note_outside(item, group, center, chrome_radius, chrome_items,
     start_r = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
     start_r += 4 + item.document().size().height() / 2
     candidates = []
-    # Search a little inward as well as outward so a wide header table
-    # cannot force a note further out into the title band.
-    for dr in range(-48, 90, 3):
-        radius = start_r + dr
-        if radius < chrome_radius + 8:
-            continue
-        for tang in (0, 8, -8, 16, -16, 24, -24, 36, -36, 48, -48, 64, -64,
-                     80, -80, 110, -110, 150, -150, 200, -200, 230, -230,
-                     260, -260, 290, -290, 320, -320):
+    # Stay on or just beside this slot's radial, just past the interval name.
+    # A little inward is allowed only so a wide label can stay inside the
+    # scene at the left/right slots; never walk off to a far-off gap.
+    for dr in range(-30, int(_NOTE_MAX_EXTRA_R) + 1, 2):
+        for tang in (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 36, -36, 40, -40):
+            if abs(tang) > _NOTE_MAX_TANG:
+                continue
+            radius = start_r + dr
+            if radius < chrome_radius + 8:
+                continue
             cx = center.x() + ux * radius + px * tang
             cy = center.y() + uy * radius + py * tang
-            cost = abs(dr) + (0 if dr <= 0 else 0.5 * dr) + 0.25 * abs(tang)
-            candidates.append((cost, cx, cy))
+            # Prefer on-radial just past the interval; inward only when needed.
+            cost = (0 if dr >= 0 else 3 * abs(dr)) + (2 * dr if dr > 0 else 0) + abs(tang)
+            candidates.append((cost, cx, cy, dr, tang))
     candidates.sort()
-    fallback = None
-    for cost, cx, cy in candidates:
+    for _, cx, cy, _dr, _tang in candidates:
         item.setCenterPos(QPointF(cx, cy))
         if _fits(item, text_rects, node_items, [], reserved_rects, scene_rect):
             text_rects.append(text_scene_rect(item, pad=2))
             return
+    # Last resort: the closest capped candidate that stays in the scene.
+    fallback = None
+    for cost, cx, cy, _dr, _tang in candidates:
+        item.setCenterPos(QPointF(cx, cy))
         rect = text_scene_rect(item, pad=2)
-        hits_reserved = any(rect.intersects(r) for r in reserved_rects)
-        if scene_rect.contains(rect) and not hits_reserved:
-            if fallback is None or cost < fallback[0]:
-                fallback = (cost, cx, cy)
+        if scene_rect.contains(rect):
+            fallback = (cx, cy)
+            break
     if fallback is not None:
-        item.setCenterPos(QPointF(fallback[1], fallback[2]))
+        item.setCenterPos(QPointF(fallback[0], fallback[1]))
     else:
-        # Stay out of the header if at all possible, even if another obstacle remains.
-        least = None
-        for cost, cx, cy in candidates:
-            item.setCenterPos(QPointF(cx, cy))
-            rect = text_scene_rect(item, pad=2)
-            if not scene_rect.contains(rect):
-                continue
-            inter = 0.0
-            for reserved in reserved_rects:
-                if rect.intersects(reserved):
-                    hit = rect.intersected(reserved)
-                    inter += hit.width() * hit.height()
-            if least is None or inter < least[0] or (inter == least[0] and cost < least[1]):
-                least = (inter, cost, cx, cy)
-        if least is not None:
-            item.setCenterPos(QPointF(least[2], least[3]))
-        else:
+        # Pull inward along the radial until the label is inside the scene.
+        radius = start_r
+        placed = False
+        while radius >= chrome_radius + 8:
+            item.setCenterPos(QPointF(center.x() + ux * radius, center.y() + uy * radius))
+            if scene_rect.contains(text_scene_rect(item, pad=2)):
+                placed = True
+                break
+            radius -= 4
+        if not placed:
             item.setCenterPos(QPointF(center.x() + ux * start_r, center.y() + uy * start_r))
     text_rects.append(text_scene_rect(item, pad=2))
 
@@ -336,7 +392,7 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         if groups:
             center = groups[0]["center"]
         else:
-            center = QPointF(0, 20)
+            center = QPointF(0, -40)
 
     for group in groups:
         items = [it for it in group.get("items", []) if _item_alive(it)]
@@ -521,6 +577,14 @@ def _try_family_mode_table(scene, rows, size):
         else:
             r = item.sceneBoundingRect()
         bounds = r if bounds.isNull() else bounds.united(r)
+    # Scene +y is visually up. Keep every cell fully below the top edge.
+    scene_rect = scene.sceneRect()
+    max_top = scene_rect.bottom() - _TABLE_TOP_MARGIN
+    if not bounds.isNull() and bounds.bottom() > max_top:
+        shift = max_top - bounds.bottom()
+        for item in items:
+            item.moveBy(0, shift)
+        bounds.translate(0, shift)
     return items, family_gi, mode_gi, bounds
 
 
