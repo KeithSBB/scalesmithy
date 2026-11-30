@@ -2,6 +2,15 @@
 # Copy the Scale Smithy launcher and desktop entry into the user directories.
 set -euo pipefail
 
+VENV="${SCALESMITHY_VENV:-$HOME/.venvs/scalesmithy}"
+if [[ ! -x "$VENV/bin/scalesmithy" ]]; then
+  cat >&2 <<EOF
+The Scale Smithy virtualenv is not built yet (no executable at $VENV/bin/scalesmithy).
+Run ./scalesmithy.sh first (it builds the venv), then rerun ./install-desktop.sh.
+EOF
+  exit 1
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
