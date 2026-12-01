@@ -206,3 +206,57 @@ def test_eight_step_ref_labels_stay_inside(window):
                 hits.append((note.toPlainText().strip(),
                              iv.toPlainText().replace("\n", " ")))
     assert hits == [], f"notes overlap intervals: {hits}"
+
+
+def _paired_note_interval_distances(window):
+    """Node-center to box-center distances for each note / interval pair."""
+    center = window.scaleCenterPt
+    intervals = [
+        it for it in getattr(window, "chromeCircleGraphics", []) or []
+        if isinstance(it, QGraphicsTextItem) and it.isVisible()
+    ]
+    rows = []
+    for group in getattr(window.primaryScale, "labelGroups", []) or []:
+        items = group.get("items") or []
+        if not items or not items[0].isVisible():
+            continue
+        note = items[0]
+        vtx = group["vtx"]
+        slot = group.get("slot")
+        iv = None
+        for item in intervals:
+            text = item.toPlainText().replace("\n", " ").strip()
+            # Chromatic slot 0 is Root, 1 is min 2nd, ... 11 is Maj 7th.
+            names = (
+                "Root", "min 2nd", "Maj 2nd", "min 3rd", "Maj 3rd",
+                "Perfect 4th", "Tritone", "Perfect 5th",
+                "Min 6th", "Maj 6th", "min 7th", "Maj 7th",
+            )
+            if slot is not None and slot < len(names) and text == names[slot]:
+                iv = item
+                break
+        if iv is None:
+            continue
+        nc = note.centerPos() if hasattr(note, "centerPos") else text_scene_rect(note, pad=0).center()
+        ic = iv.centerPos() if hasattr(iv, "centerPos") else text_scene_rect(iv, pad=0).center()
+        d_note = math.hypot(nc.x() - vtx.x(), nc.y() - vtx.y())
+        d_int = math.hypot(ic.x() - vtx.x(), ic.y() - vtx.y())
+        rows.append((
+            note.toPlainText().replace("\n", " ").strip(),
+            iv.toPlainText().replace("\n", " ").strip(),
+            d_note, d_int,
+        ))
+    return rows
+
+
+def test_note_and_interval_equidistant_from_node(window):
+    """Each note and its interval are equally far from the node (box centers)."""
+    _setup_eight_step_with_dh_ref(window, stradella=True)
+    rows = _paired_note_interval_distances(window)
+    assert rows
+    unequal = [
+        (name, iname, d_note, d_int)
+        for name, iname, d_note, d_int in rows
+        if abs(d_note - d_int) > 1.0
+    ]
+    assert unequal == [], f"unequal node distances: {unequal}"

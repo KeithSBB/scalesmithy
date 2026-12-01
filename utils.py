@@ -31,12 +31,15 @@ _ORNAMENT_W = 93.75
 _ORNAMENT_H = 91.75
 _TABLE_FLOOR = 360.0  # keep the table above the top note ring
 _TABLE_MAX_WIDTH = 560.0
-# Notes sit just outside their node on the radial. Interval labels may
-# shift a little to make room. A small tangential slide is only used
-# when a wide name would hit the scene edge or a reserved box.
-_NOTE_MAX_TANG = 40.0
+# Notes and interval names sit as a symmetric pair just outside the
+# node: same radius, opposite sides of the radial, equal |offset|.
 _NODE_RADIUS = 10.0
 _NOTE_GAP = 4.0
+_INTERVAL_LABELS = (
+    "Root", "min 2nd", "Maj 2nd", "min 3rd", "Maj 3rd",
+    "Perfect\n 4th", "Tritone", "Perfect\n 5th",
+    "Min 6th", "Maj 6th", "min 7th", "Maj 7th",
+)
 _TABLE_TOP_MARGIN = 32.0
 
 
@@ -257,83 +260,203 @@ def _interval_items(chrome_items):
     ]
 
 
-def _place_note_near_node(item, group, center, chrome_radius,
-                          node_items, reserved_rects, scene_rect):
-    """Sit the note just outside its node, on the radial."""
-    angle = group["angle"]
-    ux, uy = math.cos(angle), math.sin(angle)
-    px, py = -uy, ux
+def _interval_slot_index(item):
+    text = item.toPlainText()
+    compact = text.replace("\n", " ").strip()
+    for i, name in enumerate(_INTERVAL_LABELS):
+        if text == name or compact == name.replace("\n", " ").strip():
+            return i
+    return None
+
+
+def _label_wh(item):
     br = QGraphicsTextItem.boundingRect(item)
-    w, h = br.width(), br.height()
-    half_in = 0.5 * (abs(ux) * w + abs(uy) * h)
-    base_r = chrome_radius + _NODE_RADIUS + _NOTE_GAP + half_in
-    min_r = chrome_radius + _NODE_RADIUS + _NOTE_GAP
-    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32)
-    candidates = []
-    for dr in (0, 2, 4, 6, 8, 10, 14, 18, 22):
-        radius = base_r + dr
-        for tang in tangs:
-            if abs(tang) > _NOTE_MAX_TANG:
-                continue
-            cx = center.x() + ux * radius + px * tang
-            cy = center.y() + uy * radius + py * tang
-            # Prefer on-radial and close to the node.
-            cost = 20 * dr + 8 * abs(tang)
-            candidates.append((cost, cx, cy))
-    candidates.sort()
+    return br.width(), br.height()
+
+
+def _item_angle(item, center):
+    if hasattr(item, "centerPos"):
+        c = item.centerPos()
+    else:
+        c = text_scene_rect(item, pad=0).center()
+    return math.atan2(c.y() - center.y(), c.x() - center.x())
+
+
+def _ang_diff(a, b):
+    d = abs(a - b) % (2.0 * math.pi)
+    return min(d, 2.0 * math.pi - d)
+
+
+def _place_symmetric_note_and_interval(
+        note, interval, angle, center, chrome_radius,
+        node_items, reserved_rects, scene_rect, placed_rects):
+    """Place a note and its interval equally far from the node.
+
+    Rule, used at every slot that has both labels:
+    - Both box centers sit at the same radius R, just outside the circle.
+    - The note is clockwise of the node's radial; the interval is
+      counter-clockwise (scene +y is visually up, so clockwise matches
+      what the user sees).
+    - They share one |tangential offset| D.
+
+    Distances are measured from the node center to each label's box
+    center, and are equal by construction:
+
+        dist = hypot(R - chrome_radius, D)
+    """
+    ux, uy = math.cos(angle), math.sin(angle)
+    # Clockwise and counter-clockwise unit perpendiculars.
+    cw_x, cw_y = uy, -ux
+    ccw_x, ccw_y = -uy, ux
+    nw, nh = _label_wh(note)
+    iw, ih = _label_wh(interval)
+    half_in = max(
+        0.5 * (abs(ux) * nw + abs(uy) * nh),
+        0.5 * (abs(ux) * iw + abs(uy) * ih),
+    )
+    half_t = (
+        0.5 * (abs(cw_x) * nw + abs(cw_y) * nh)
+        + 0.5 * (abs(cw_x) * iw + abs(cw_y) * ih)
+    )
+    radius0 = chrome_radius + _NODE_RADIUS + _NOTE_GAP + half_in
+    tang0 = max(8.0, half_t + _NOTE_GAP)
     fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
-    for _, cx, cy in candidates:
-        item.setCenterPos(QPointF(cx, cy))
-        if _fits(item, [], node_items, [], fat_reserved, scene_rect):
+    other = list(placed_rects)
+
+    def apply(radius, tang):
+        note.setCenterPos(QPointF(
+            center.x() + ux * radius + cw_x * tang,
+            center.y() + uy * radius + cw_y * tang,
+        ))
+        interval.setCenterPos(QPointF(
+            center.x() + ux * radius + ccw_x * tang,
+            center.y() + uy * radius + ccw_y * tang,
+        ))
+        note_rect = text_scene_rect(note, pad=2)
+        int_rect = text_scene_rect(interval, pad=2)
+        if note_rect.intersects(int_rect):
+            return False
+        if not _fits(note, other, node_items, [], fat_reserved, scene_rect):
+            return False
+        if not _fits(interval, other + [note_rect], node_items, [], fat_reserved, scene_rect):
+            return False
+        return True
+
+    # Keep both labels inside this slot's 30-degree wedge. If they
+    # don't fit, move the pair outward together rather than sliding
+    # one label into a neighbor's slot.
+    for extra_r in range(0, 61, 4):
+        radius = radius0 + extra_r
+        tang_max = min(40.0, radius * math.tan(math.radians(12.0)))
+        tang = min(max(tang0, 8.0), tang_max)
+        # Try a few widths from just-separated up to the slot cap.
+        tried = []
+        t = tang
+        while t >= 8.0:
+            tried.append(t)
+            t -= 4.0
+        t = tang + 4.0
+        while t <= tang_max + 0.01:
+            tried.append(t)
+            t += 4.0
+        for tang in tried:
+            if apply(radius, tang):
+                return (
+                    text_scene_rect(note, pad=2),
+                    text_scene_rect(interval, pad=2),
+                    True,
+                )
+    apply(radius0, min(max(tang0, 8.0), 40.0))
+    return (
+        text_scene_rect(note, pad=2),
+        text_scene_rect(interval, pad=2),
+        False,
+    )
+
+
+def _place_interval_on_radial(
+        item, angle, center, chrome_radius,
+        node_items, reserved_rects, scene_rect, placed_rects):
+    """An interval with no note stays on the radial, just outside the node."""
+    ux, uy = math.cos(angle), math.sin(angle)
+    w, h = _label_wh(item)
+    half_in = 0.5 * (abs(ux) * w + abs(uy) * h)
+    radius0 = chrome_radius + _NODE_RADIUS + _NOTE_GAP + half_in
+    fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
+    for extra_r in range(0, 49, 4):
+        radius = radius0 + extra_r
+        item.setCenterPos(QPointF(
+            center.x() + ux * radius,
+            center.y() + uy * radius,
+        ))
+        if _fits(item, placed_rects, node_items, [], fat_reserved, scene_rect):
             return text_scene_rect(item, pad=2)
-    # Last resort: on-radial at base_r, clipped into the scene if needed.
-    radius = base_r
-    while radius >= min_r:
-        item.setCenterPos(QPointF(center.x() + ux * radius, center.y() + uy * radius))
-        rect = text_scene_rect(item, pad=2)
-        if scene_rect.contains(rect) and not any(rect.intersects(r) for r in reserved_rects):
-            return rect
-        radius -= 2
-    item.setCenterPos(QPointF(center.x() + ux * base_r, center.y() + uy * base_r))
+    item.setCenterPos(QPointF(
+        center.x() + ux * radius0,
+        center.y() + uy * radius0,
+    ))
     return text_scene_rect(item, pad=2)
 
 
-def _nudge_interval_labels(interval_items, center, chrome_radius,
-                           note_rects, reserved_rects, scene_rect, node_items):
-    """Shift interval names a little so notes can sit next to their nodes."""
-    if not interval_items:
-        return []
-    fat_notes = [r.adjusted(-4, -4, 4, 4) for r in note_rects]
-    fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
+def _place_notes_and_intervals(
+        primary_groups, interval_items, center, chrome_radius,
+        node_items, reserved_rects, scene_rect):
+    """Pair each note with its slot's interval and place them symmetrically."""
     placed = []
-    for item in interval_items:
-        orig = item.centerPos() if hasattr(item, "centerPos") else text_scene_rect(item, pad=0).center()
-        dx, dy = orig.x() - center.x(), orig.y() - center.y()
-        dist = math.hypot(dx, dy) or 1.0
-        ux, uy = dx / dist, dy / dist
-        px, py = -uy, ux
-        min_r = chrome_radius + 8
-        tangs = tuple(s * t for t in range(0, 85, 8) for s in ((1, -1) if t else (1,)))
-        candidates = []
-        for dr in (0, 4, 8, 12, 16, 20, 24, 28, 32):
-            radius = max(min_r, dist + dr)
-            for tang in tangs:
-                cx = center.x() + ux * radius + px * tang
-                cy = center.y() + uy * radius + py * tang
-                # Prefer the original seat; then a sideways shift over moving out.
-                cost = abs(radius - dist) * 2 + abs(tang)
-                candidates.append((cost, cx, cy))
-        candidates.sort()
-        chosen = None
-        for _, cx, cy in candidates:
-            item.setCenterPos(QPointF(cx, cy))
-            if _fits(item, placed, node_items, [], fat_reserved + fat_notes, scene_rect):
-                chosen = (cx, cy)
-                break
-        if chosen is None:
-            item.setCenterPos(orig)
-        placed.append(text_scene_rect(item, pad=2))
-    return placed
+    failed = []
+    by_slot = {}
+    leftover = []
+    for item in interval_items or []:
+        idx = _interval_slot_index(item)
+        if idx is None or idx in by_slot:
+            leftover.append(item)
+        else:
+            by_slot[idx] = item
+    pairs = []
+    unpaired_notes = []
+    for group in primary_groups:
+        items = group.get("items") or []
+        if not items or not _visible(items[0]):
+            continue
+        note = items[0]
+        angle = group["angle"]
+        slot = group.get("slot")
+        interval = by_slot.pop(slot, None) if slot is not None else None
+        if interval is None:
+            unpaired_notes.append((note, angle))
+        else:
+            pairs.append((note, interval, angle, group))
+    leftover.extend(by_slot.values())
+
+    for note, interval, angle, group in pairs:
+        note_rect, int_rect, ok = _place_symmetric_note_and_interval(
+            note, interval, angle, center, chrome_radius,
+            node_items, reserved_rects, scene_rect, placed,
+        )
+        placed.append(note_rect)
+        placed.append(int_rect)
+        if not ok:
+            name = note.toPlainText().replace("\n", " ").strip()
+            iname = interval.toPlainText().replace("\n", " ").strip()
+            failed.append(f"{name}/{iname}")
+            logger.warning(
+                "Could not keep %s and %s equidistant from their node "
+                "without overlapping something else.",
+                name, iname,
+            )
+
+    for note, angle in unpaired_notes:
+        placed.append(_place_interval_on_radial(
+            note, angle, center, chrome_radius,
+            node_items, reserved_rects, scene_rect, placed,
+        ))
+
+    for item in leftover:
+        placed.append(_place_interval_on_radial(
+            item, _item_angle(item, center), center, chrome_radius,
+            node_items, reserved_rects, scene_rect, placed,
+        ))
+    return placed, failed
 
 
 def _as_xy(pt):
@@ -1050,8 +1173,9 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
                         cache_order=None):
     """Place primary note names outside the circle and pack chord labels.
 
-    Notes are one per slot, from the primary scale, in bold blue, just
-    outside their node. Interval labels may shift a little to make room. Chord labels are packed into a
+    Notes are one per slot, from the primary scale, in bold blue.
+    Each note and its interval sit equally far from the node, on
+    opposite sides of the radial. Chord labels are packed into a
     compact block inside each node's region polygon and placed by
     simulated annealing, as close to the scale vertex as possible.
     """
@@ -1147,23 +1271,12 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         except Exception:
             continue
 
-    note_rects = []
-    for group in primary_groups:
-        items = group.get("items") or []
-        if not items:
-            continue
-        note_rects.append(_place_note_near_node(
-            items[0], group, center, chrome_radius,
-            node_items, reserved, scene_rect,
-        ))
-        obstacle_rects.append(note_rects[-1])
-
-    interval_rects = _nudge_interval_labels(
-        interval_items, center, chrome_radius,
-        note_rects, reserved, scene_rect, node_items,
+    outer_rects, _failed_pairs = _place_notes_and_intervals(
+        primary_groups, interval_items, center, chrome_radius,
+        node_items, reserved, scene_rect,
     )
-    obstacle_rects.extend(interval_rects)
-    text_rects.extend(interval_rects)
+    obstacle_rects.extend(outer_rects)
+    text_rects.extend(outer_rects)
 
     _ref_verts, ref_poly = _scale_polygon(ref_groups) if ref_groups else ([], None)
 
