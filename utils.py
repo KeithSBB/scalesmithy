@@ -287,6 +287,12 @@ def _ang_diff(a, b):
     return min(d, 2.0 * math.pi - d)
 
 
+def _point_to_rect_dist(px, py, rect):
+    qx = min(max(px, rect.left()), rect.right())
+    qy = min(max(py, rect.top()), rect.bottom())
+    return math.hypot(px - qx, py - qy)
+
+
 def _place_symmetric_note_and_interval(
         note, interval, angle, center, chrome_radius,
         node_items, reserved_rects, scene_rect, placed_rects):
@@ -303,70 +309,78 @@ def _place_symmetric_note_and_interval(
     center, and are equal by construction:
 
         dist = hypot(R - chrome_radius, D)
+
+    R and D are chosen to make that shared distance as small as
+    possible while still clearing the node, the circle, each other,
+    and the rest of the drawing.
     """
     ux, uy = math.cos(angle), math.sin(angle)
     # Clockwise and counter-clockwise unit perpendiculars.
     cw_x, cw_y = uy, -ux
     ccw_x, ccw_y = -uy, ux
-    nw, nh = _label_wh(note)
-    iw, ih = _label_wh(interval)
-    half_in = max(
-        0.5 * (abs(ux) * nw + abs(uy) * nh),
-        0.5 * (abs(ux) * iw + abs(uy) * ih),
-    )
-    half_t = (
-        0.5 * (abs(cw_x) * nw + abs(cw_y) * nh)
-        + 0.5 * (abs(cw_x) * iw + abs(cw_y) * ih)
-    )
-    radius0 = chrome_radius + _NODE_RADIUS + _NOTE_GAP + half_in
-    tang0 = max(8.0, half_t + _NOTE_GAP)
     fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
     other = list(placed_rects)
+    cx, cy = center.x(), center.y()
+    node_x = cx + chrome_radius * ux
+    node_y = cy + chrome_radius * uy
+    node_clear = _NODE_RADIUS + 2.0
+    circle_clear = chrome_radius + 2.0
 
     def apply(radius, tang):
         note.setCenterPos(QPointF(
-            center.x() + ux * radius + cw_x * tang,
-            center.y() + uy * radius + cw_y * tang,
+            cx + ux * radius + cw_x * tang,
+            cy + uy * radius + cw_y * tang,
         ))
         interval.setCenterPos(QPointF(
-            center.x() + ux * radius + ccw_x * tang,
-            center.y() + uy * radius + ccw_y * tang,
+            cx + ux * radius + ccw_x * tang,
+            cy + uy * radius + ccw_y * tang,
         ))
-        note_rect = text_scene_rect(note, pad=2)
-        int_rect = text_scene_rect(interval, pad=2)
-        if note_rect.intersects(int_rect):
+        note_pad = text_scene_rect(note, pad=2)
+        int_pad = text_scene_rect(interval, pad=2)
+        if note_pad.intersects(int_pad):
             return False
+        note_box = text_scene_rect(note, pad=0)
+        int_box = text_scene_rect(interval, pad=0)
+        for box in (note_box, int_box):
+            if _point_to_rect_dist(node_x, node_y, box) < node_clear:
+                return False
+            if _point_to_rect_dist(cx, cy, box) < circle_clear:
+                return False
         if not _fits(note, other, node_items, [], fat_reserved, scene_rect):
             return False
-        if not _fits(interval, other + [note_rect], node_items, [], fat_reserved, scene_rect):
+        if not _fits(interval, other + [note_pad], node_items, [], fat_reserved, scene_rect):
             return False
         return True
 
-    # Keep both labels inside this slot's 30-degree wedge. If they
-    # don't fit, move the pair outward together rather than sliding
-    # one label into a neighbor's slot.
-    for extra_r in range(0, 61, 4):
-        radius = radius0 + extra_r
+    # Search tight seats first: the shared distance from the node
+    # center to each box center is hypot(R - chrome_radius, D).
+    # Keep the pair inside this slot's 30-degree wedge.
+    best = None
+    radius_min = chrome_radius + 6.0
+    radius_max = chrome_radius + 80.0
+    radius = radius_min
+    while radius <= radius_max + 0.01:
         tang_max = min(40.0, radius * math.tan(math.radians(12.0)))
-        tang = min(max(tang0, 8.0), tang_max)
-        # Try a few widths from just-separated up to the slot cap.
-        tried = []
-        t = tang
-        while t >= 8.0:
-            tried.append(t)
-            t -= 4.0
-        t = tang + 4.0
-        while t <= tang_max + 0.01:
-            tried.append(t)
-            t += 4.0
-        for tang in tried:
-            if apply(radius, tang):
-                return (
-                    text_scene_rect(note, pad=2),
-                    text_scene_rect(interval, pad=2),
-                    True,
-                )
-    apply(radius0, min(max(tang0, 8.0), 40.0))
+        tang = 6.0
+        while tang <= tang_max + 0.01:
+            dist = math.hypot(radius - chrome_radius, tang)
+            if best is None or dist < best[0] - 1e-6:
+                if apply(radius, tang):
+                    best = (dist, radius, tang)
+            tang += 2.0
+        radius += 2.0
+
+    if best is not None:
+        apply(best[1], best[2])
+        return (
+            text_scene_rect(note, pad=2),
+            text_scene_rect(interval, pad=2),
+            True,
+        )
+    # Last resort: a modest seat on the ring, still symmetric.
+    fallback_r = chrome_radius + _NODE_RADIUS + 20.0
+    fallback_d = min(24.0, fallback_r * math.tan(math.radians(12.0)))
+    apply(fallback_r, fallback_d)
     return (
         text_scene_rect(note, pad=2),
         text_scene_rect(interval, pad=2),
@@ -379,22 +393,24 @@ def _place_interval_on_radial(
         node_items, reserved_rects, scene_rect, placed_rects):
     """An interval with no note stays on the radial, just outside the node."""
     ux, uy = math.cos(angle), math.sin(angle)
-    w, h = _label_wh(item)
-    half_in = 0.5 * (abs(ux) * w + abs(uy) * h)
-    radius0 = chrome_radius + _NODE_RADIUS + _NOTE_GAP + half_in
     fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
-    for extra_r in range(0, 49, 4):
-        radius = radius0 + extra_r
-        item.setCenterPos(QPointF(
-            center.x() + ux * radius,
-            center.y() + uy * radius,
-        ))
-        if _fits(item, placed_rects, node_items, [], fat_reserved, scene_rect):
+    cx, cy = center.x(), center.y()
+    node_x = cx + chrome_radius * ux
+    node_y = cy + chrome_radius * uy
+    node_clear = _NODE_RADIUS + 2.0
+    circle_clear = chrome_radius + 2.0
+    radius = chrome_radius + 6.0
+    fallback = radius
+    while radius <= chrome_radius + 80.0:
+        item.setCenterPos(QPointF(cx + ux * radius, cy + uy * radius))
+        box = text_scene_rect(item, pad=0)
+        if (_point_to_rect_dist(node_x, node_y, box) >= node_clear
+                and _point_to_rect_dist(cx, cy, box) >= circle_clear
+                and _fits(item, placed_rects, node_items, [], fat_reserved, scene_rect)):
             return text_scene_rect(item, pad=2)
-    item.setCenterPos(QPointF(
-        center.x() + ux * radius0,
-        center.y() + uy * radius0,
-    ))
+        radius += 2.0
+    item.setCenterPos(QPointF(cx + ux * (chrome_radius + 24.0),
+                              cy + uy * (chrome_radius + 24.0)))
     return text_scene_rect(item, pad=2)
 
 
