@@ -178,6 +178,9 @@ def window(qapp):
     win = scalesmithy.MainWindow(scalesmithy.args)
     # Don't let closeEvent rewrite the shared test settings.
     win.closeEvent = lambda event: event.accept()
+    # Tests assert positions immediately, so don't defer layout to a timer.
+    win._defer_layout = False
+    win.flushLabelLayout()
     yield win
     win.close()
 

@@ -8,6 +8,7 @@ import math
 import random
 from enum import Enum
 
+from shapely import contains_xy
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry import box as shp_box
 
@@ -30,10 +31,12 @@ _ORNAMENT_W = 93.75
 _ORNAMENT_H = 91.75
 _TABLE_FLOOR = 360.0  # keep the table above the top note ring
 _TABLE_MAX_WIDTH = 560.0
-# Notes stay on a shared ring just outside the interval labels, with a
-# small tangential slide only when a wide name would hit an interval or
-# the scene edge.
-_NOTE_MAX_TANG = 60.0
+# Notes sit just outside their node on the radial. Interval labels may
+# shift a little to make room. A small tangential slide is only used
+# when a wide name would hit the scene edge or a reserved box.
+_NOTE_MAX_TANG = 40.0
+_NODE_RADIUS = 10.0
+_NOTE_GAP = 4.0
 _TABLE_TOP_MARGIN = 32.0
 
 
@@ -247,97 +250,90 @@ def _fits(item, text_rects, node_items, line_items, reserved_rects, scene_rect, 
     return True
 
 
-def _interval_outer_radius(center, angle, chrome_radius, chrome_items):
-    """Outward extent of the interval label on this slot's radial only."""
-    ux, uy = math.cos(angle), math.sin(angle)
-    outer = chrome_radius + 16
-    slot_cos = math.cos(math.radians(18))
-    for item in chrome_items or []:
-        if not isinstance(item, QGraphicsTextItem) or not _visible(item):
-            continue
-        rect = text_scene_rect(item, pad=0)
-        mid = rect.center()
-        mx, my = mid.x() - center.x(), mid.y() - center.y()
-        dist = math.hypot(mx, my)
-        if dist < 1 or (mx * ux + my * uy) / dist < slot_cos:
-            continue
-        for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
-            dx = corner.x() - center.x()
-            dy = corner.y() - center.y()
-            proj = dx * ux + dy * uy
-            if proj > 0:
-                outer = max(outer, proj)
-    return outer
+def _interval_items(chrome_items):
+    return [
+        item for item in (chrome_items or [])
+        if isinstance(item, QGraphicsTextItem) and _visible(item)
+    ]
 
 
-def _place_note_outside(item, group, center, chrome_radius, chrome_items,
-                        text_rects, node_items, reserved_rects, scene_rect,
-                        ring_r=None):
-    """Sit the note just outside this slot's interval label, on the radial."""
+def _place_note_near_node(item, group, center, chrome_radius,
+                          node_items, reserved_rects, scene_rect):
+    """Sit the note just outside its node, on the radial."""
     angle = group["angle"]
     ux, uy = math.cos(angle), math.sin(angle)
     px, py = -uy, ux
-    slot_outer = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
     br = QGraphicsTextItem.boundingRect(item)
-    half_h = br.height() / 2.0
-    # Just past this slot's interval, with a gap so a two-line name
-    # (Perfect 4th / 5th) is not visually under the note.
-    base_r = slot_outer + 8 + half_h
-    min_r = chrome_radius + 8
-    tangs = tuple(range(0, int(_NOTE_MAX_TANG) + 1, 4))
-    tangs = tuple(t if i == 0 else s * t for t in tangs for i, s in enumerate((1, -1)) if t or i == 0)
+    w, h = br.width(), br.height()
+    half_in = 0.5 * (abs(ux) * w + abs(uy) * h)
+    base_r = chrome_radius + _NODE_RADIUS + _NOTE_GAP + half_in
+    min_r = chrome_radius + _NODE_RADIUS + _NOTE_GAP
+    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32)
     candidates = []
-    # Search far enough inward to sit *beside* a wide interval when the
-    # radial "just past it" seat would run off the letter page (Tritone).
-    max_out = 12
-    max_in = max(12, int(base_r - min_r) + 2)
-    for dr in range(0, max(max_out, max_in) + 1, 2):
-        for sign in (1, -1) if dr else (1,):
-            radius = base_r + dr if sign == 1 else base_r - dr
-            if sign == 1 and dr > max_out:
+    for dr in (0, 2, 4, 6, 8, 10, 14, 18, 22):
+        radius = base_r + dr
+        for tang in tangs:
+            if abs(tang) > _NOTE_MAX_TANG:
                 continue
-            if radius < min_r:
-                continue
+            cx = center.x() + ux * radius + px * tang
+            cy = center.y() + uy * radius + py * tang
+            # Prefer on-radial and close to the node.
+            cost = 20 * dr + 8 * abs(tang)
+            candidates.append((cost, cx, cy))
+    candidates.sort()
+    fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
+    for _, cx, cy in candidates:
+        item.setCenterPos(QPointF(cx, cy))
+        if _fits(item, [], node_items, [], fat_reserved, scene_rect):
+            return text_scene_rect(item, pad=2)
+    # Last resort: on-radial at base_r, clipped into the scene if needed.
+    radius = base_r
+    while radius >= min_r:
+        item.setCenterPos(QPointF(center.x() + ux * radius, center.y() + uy * radius))
+        rect = text_scene_rect(item, pad=2)
+        if scene_rect.contains(rect) and not any(rect.intersects(r) for r in reserved_rects):
+            return rect
+        radius -= 2
+    item.setCenterPos(QPointF(center.x() + ux * base_r, center.y() + uy * base_r))
+    return text_scene_rect(item, pad=2)
+
+
+def _nudge_interval_labels(interval_items, center, chrome_radius,
+                           note_rects, reserved_rects, scene_rect, node_items):
+    """Shift interval names a little so notes can sit next to their nodes."""
+    if not interval_items:
+        return []
+    fat_notes = [r.adjusted(-4, -4, 4, 4) for r in note_rects]
+    fat_reserved = [r.adjusted(-4, -4, 4, 4) for r in reserved_rects]
+    placed = []
+    for item in interval_items:
+        orig = item.centerPos() if hasattr(item, "centerPos") else text_scene_rect(item, pad=0).center()
+        dx, dy = orig.x() - center.x(), orig.y() - center.y()
+        dist = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / dist, dy / dist
+        px, py = -uy, ux
+        min_r = chrome_radius + 8
+        tangs = tuple(s * t for t in range(0, 85, 8) for s in ((1, -1) if t else (1,)))
+        candidates = []
+        for dr in (0, 4, 8, 12, 16, 20, 24, 28, 32):
+            radius = max(min_r, dist + dr)
             for tang in tangs:
                 cx = center.x() + ux * radius + px * tang
                 cy = center.y() + uy * radius + py * tang
-                cost = 8 * abs(radius - base_r) + abs(tang)
+                # Prefer the original seat; then a sideways shift over moving out.
+                cost = abs(radius - dist) * 2 + abs(tang)
                 candidates.append((cost, cx, cy))
-    candidates.sort()
-    # Inflate interval / reserved boxes so a near miss still counts as a hit.
-    fat_text = [r.adjusted(-6, -6, 6, 6) for r in text_rects]
-    fat_reserved = [r.adjusted(-6, -6, 6, 6) for r in reserved_rects]
-    for _, cx, cy in candidates:
-        item.setCenterPos(QPointF(cx, cy))
-        if _fits(item, fat_text, node_items, [], fat_reserved, scene_rect):
-            text_rects.append(text_scene_rect(item, pad=2))
-            return
-    best = None
-    for cost, cx, cy in candidates:
-        item.setCenterPos(QPointF(cx, cy))
-        rect = text_scene_rect(item, pad=2)
-        if not scene_rect.contains(rect):
-            continue
-        reserved_hit = any(rect.intersects(r) for r in fat_reserved)
-        text_hit = any(rect.intersects(r) for r in fat_text)
-        score = cost + (10000 if reserved_hit else 0) + (1000 if text_hit else 0)
-        if best is None or score < best[0]:
-            best = (score, cx, cy)
-    if best is not None and best[0] < 10000:
-        item.setCenterPos(QPointF(best[1], best[2]))
-    else:
-        radius = base_r
-        placed = False
-        while radius >= chrome_radius + 8:
-            item.setCenterPos(QPointF(center.x() + ux * radius, center.y() + uy * radius))
-            rect = text_scene_rect(item, pad=2)
-            if scene_rect.contains(rect) and not any(rect.intersects(r) for r in reserved_rects):
-                placed = True
+        candidates.sort()
+        chosen = None
+        for _, cx, cy in candidates:
+            item.setCenterPos(QPointF(cx, cy))
+            if _fits(item, placed, node_items, [], fat_reserved + fat_notes, scene_rect):
+                chosen = (cx, cy)
                 break
-            radius -= 4
-        if not placed:
-            item.setCenterPos(QPointF(center.x() + ux * base_r, center.y() + uy * base_r))
-    text_rects.append(text_scene_rect(item, pad=2))
+        if chosen is None:
+            item.setCenterPos(orig)
+        placed.append(text_scene_rect(item, pad=2))
+    return placed
 
 
 def _as_xy(pt):
@@ -531,12 +527,65 @@ def _block_rects(placements, bx, by):
     return rects
 
 
-def _full_block_inside(placements, x, y, region):
+def _make_inside_fn(region):
+    """Fast point-in-region test. Avoids building shapely Point objects."""
     if region is None or getattr(region, "is_empty", False):
-        return False
+        return lambda x, y: False
+    minx, miny, maxx, maxy = region.bounds
+    convex = False
+    coords = None
+    sign = 1
+    if getattr(region, "geom_type", None) == "Polygon":
+        try:
+            hull = region.convex_hull
+            convex = abs(hull.area - region.area) <= 1e-4 * max(region.area, 1.0)
+        except Exception:
+            convex = False
+        if convex:
+            coords = list(region.exterior.coords)
+            area2 = 0.0
+            for i in range(len(coords) - 1):
+                area2 += coords[i][0] * coords[i + 1][1] - coords[i + 1][0] * coords[i][1]
+            sign = 1 if area2 > 0 else -1
+
+    if convex and coords:
+
+        def inside(x, y, _c=coords, _s=sign, _minx=minx, _miny=miny, _maxx=maxx, _maxy=maxy):
+            if x < _minx or x > _maxx or y < _miny or y > _maxy:
+                return False
+            for i in range(len(_c) - 1):
+                x1, y1 = _c[i]
+                x2, y2 = _c[i + 1]
+                if _s * ((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)) < -1e-9:
+                    return False
+            return True
+
+        return inside
+
+    def inside(x, y, _p=region, _minx=minx, _miny=miny, _maxx=maxx, _maxy=maxy):
+        if x < _minx or x > _maxx or y < _miny or y > _maxy:
+            return False
+        return bool(contains_xy(_p, x, y))
+
+    return inside
+
+
+def _block_inside_fn(block):
+    fn = block.get("_inside")
+    if fn is None:
+        fn = _make_inside_fn(block.get("poly"))
+        block["_inside"] = fn
+    return fn
+
+
+def _full_block_inside(placements, x, y, region, inside_fn=None):
+    if inside_fn is None:
+        if region is None or getattr(region, "is_empty", False):
+            return False
+        inside_fn = _make_inside_fn(region)
     for _item, rect in _block_rects(placements, x, y):
         for px, py in _rect_corners(rect):
-            if not region.covers(Point(px, py)):
+            if not inside_fn(px, py):
                 return False
     return True
 
@@ -550,15 +599,16 @@ def _initial_block_pos(block, center_xy, region, node_clear=_SA_NODE_CLEAR):
     ux, uy = dx / length, dy / length
     half = 0.5 * (abs(ux) * block["width"] + abs(uy) * block["height"])
     start = max(node_clear + half, node_clear + 8)
+    inside_fn = _make_inside_fn(region)
     for step in range(int(round(start)), max(int(length) - 4, int(start) + 1), 3):
         x = vx + ux * step
         y = vy + uy * step
-        if _full_block_inside(block["placements"], x, y, region):
+        if _full_block_inside(block["placements"], x, y, region, inside_fn):
             return x, y, True
     # Fall back to a point on the radial; the anneal / a 1-col reflow may fix it.
     x = vx + ux * min(start, length * 0.55)
     y = vy + uy * min(start, length * 0.55)
-    return x, y, _full_block_inside(block["placements"], x, y, region)
+    return x, y, _full_block_inside(block["placements"], x, y, region, inside_fn)
 
 
 def _rect_corners(rect):
@@ -581,9 +631,10 @@ def _chord_cost(blocks, obstacles, edge_lines=None):
         rects = _block_rects(block["placements"], block["x"], block["y"])
         for _item, rect in rects:
             if region is not None:
+                inside_fn = _block_inside_fn(block)
                 n_out = 0
                 for px, py in _rect_corners(rect):
-                    if not region.covers(Point(px, py)):
+                    if not inside_fn(px, py):
                         n_out += 1
                 if n_out:
                     hit = _SA_OUTSIDE * n_out
@@ -662,6 +713,7 @@ def _search_inside_block(block, center_xy, obstacles, edge_lines, extra_rects):
     the tight seats that actually fit, leaving only blocked inward leftovers.
     """
     region = block.get("poly")
+    inside_fn = _block_inside_fn(block)
     vx, vy = _as_xy(block["vtx"])
     cx, cy = center_xy
     dx, dy = cx - vx, cy - vy
@@ -671,28 +723,37 @@ def _search_inside_block(block, center_xy, obstacles, edge_lines, extra_rects):
     n = len(block["items"])
     col_choices = (2, 1) if n >= 3 else ((2, 1) if n == 2 else (1,))
     best = None
-    tangs = tuple(range(0, 31, 2))
-    tangs = tuple(t if i == 0 else s * t for t in tangs for i, s in enumerate((1, -1)) if t or i == 0)
+    def _try(step, tang, ncols, best):
+        x = vx + ux * step + px * tang
+        y = vy + uy * step + py * tang
+        if not _full_block_inside(block["placements"], x, y, region, inside_fn):
+            return best, False
+        if _block_hits(block["placements"], x, y, obstacles, edge_lines, extra_rects):
+            return best, False
+        score = step + 0.35 * abs(tang) + (6 if ncols == 1 and n >= 3 else 0)
+        if best is None or score < best[0]:
+            return (score, x, y, ncols), True
+        return best, True
+
     for ncols in col_choices:
         _rebuild_block(block, ncols=ncols)
         start = 8
-        for step in range(start, max(start + 1, int(length) - 4), 2):
+        found_step = None
+        for step in range(start, max(start + 1, int(length) - 4), 4):
             found_at_step = False
-            for tang in tangs:
-                x = vx + ux * step + px * tang
-                y = vy + uy * step + py * tang
-                if not _full_block_inside(block["placements"], x, y, region):
-                    continue
-                if _block_hits(block["placements"], x, y, obstacles, edge_lines, extra_rects):
-                    continue
-                score = step + 0.35 * abs(tang) + (6 if ncols == 1 and n >= 3 else 0)
-                if best is None or score < best[0]:
-                    best = (score, x, y, ncols)
-                    found_at_step = True
-            # Closest valid seat at this layout is enough; farther steps only
-            # move the block away from the vertex.
+            for tang in range(0, 33, 4):
+                for signed in ((0,) if tang == 0 else (tang, -tang)):
+                    best, hit = _try(step, signed, ncols, best)
+                    found_at_step = found_at_step or hit
             if found_at_step:
+                found_step = step
                 break
+        if found_step is not None:
+            # Refine around the first coarse hit.
+            for step in range(max(start, found_step - 3), found_step + 4):
+                for tang in range(0, 33, 2):
+                    for signed in ((0,) if tang == 0 else (tang, -tang)):
+                        best, _hit = _try(step, signed, ncols, best)
         if best is not None and best[3] == 2:
             break
     if best is None:
@@ -732,7 +793,7 @@ def _anneal_chord_blocks(blocks, obstacles, edge_lines=None, rng=None, steps=400
             i, j = rng.sample(range(len(order)), 2)
             order[i], order[j] = order[j], order[i]
             _rebuild_block(block, order=order)
-        if not _full_block_inside(block["placements"], block["x"], block["y"], block.get("poly")):
+        if not _full_block_inside(block["placements"], block["x"], block["y"], block.get("poly"), _block_inside_fn(block)):
             block["x"], block["y"], block["ncols"], order, plats, w, h = saved
             block["order"] = order
             block["placements"] = plats
@@ -769,7 +830,7 @@ def _set_chord_font_size(items, size):
         refresh_text_item(item)
 
 
-def _place_one_block(spec, obstacles, edge_lines, placed_rects, sizes=(14, 13, 12, 11, 10)):
+def _place_one_block(spec, obstacles, edge_lines, placed_rects, sizes=(14, 12, 10)):
     """Search a contained seat, shrinking only this group's font if needed."""
     items = list(spec["items"])
     poly = spec["poly"]
@@ -827,11 +888,7 @@ def _place_chords_annealed(group_specs, obstacles, edge_lines):
     cost, overlap, outside = _chord_cost(blocks, obstacles, edge_lines)
     if overlap or outside:
         cost, overlap, outside = _anneal_chord_blocks(
-            blocks, obstacles, edge_lines=edge_lines, rng=rng, steps=400,
-        )
-    elif blocks:
-        cost, overlap, outside = _anneal_chord_blocks(
-            blocks, obstacles, edge_lines=edge_lines, rng=rng, steps=40,
+            blocks, obstacles, edge_lines=edge_lines, rng=rng, steps=200,
         )
     if overlap or outside or failed_names:
         logger.warning(
@@ -876,13 +933,125 @@ def _maybe_leader(item, group):
     return leader
 
 
+_LAYOUT_CACHE_MAX = 24
+_layout_runs = 0
+
+
+def _layout_snapshot(primary_groups, ref_groups, interval_items):
+    snap = {"notes": [], "chords": [], "intervals": []}
+    for i, group in enumerate(primary_groups):
+        items = group.get("items") or []
+        if items and _visible(items[0]):
+            c = items[0].centerPos()
+            snap["notes"].append((i, items[0].toPlainText(), c.x(), c.y()))
+        for item in items[1:]:
+            if not _visible(item):
+                continue
+            c = item.centerPos()
+            snap["chords"].append(
+                (False, i, item.toPlainText(), c.x(), c.y(), item.font().pointSize())
+            )
+    for i, group in enumerate(ref_groups):
+        items = group.get("items") or []
+        for item in items[1:]:
+            if not _visible(item):
+                continue
+            c = item.centerPos()
+            snap["chords"].append(
+                (True, i, item.toPlainText(), c.x(), c.y(), item.font().pointSize())
+            )
+    for item in interval_items or []:
+        if not _visible(item):
+            continue
+        c = item.centerPos() if hasattr(item, "centerPos") else text_scene_rect(item, pad=0).center()
+        snap["intervals"].append((item.toPlainText(), c.x(), c.y()))
+    return snap
+
+
+def _apply_layout_snapshot(snap, primary_groups, ref_groups, interval_items):
+    if snap is None:
+        return False
+
+    def _apply_notes():
+        expected = list(snap.get("notes") or [])
+        got = []
+        for i, group in enumerate(primary_groups):
+            items = group.get("items") or []
+            if items and _visible(items[0]):
+                got.append((i, items[0].toPlainText(), items[0]))
+        if [(i, txt) for i, txt, _it in got] != [(i, txt) for i, txt, _x, _y in expected]:
+            return False
+        for (_i, _txt, item), (_i2, _t2, x, y) in zip(got, expected):
+            item.setCenterPos(QPointF(x, y))
+        return True
+
+    def _apply_chords(is_ref, groups):
+        expected = [row for row in (snap.get("chords") or []) if row[0] is is_ref]
+        got = []
+        for i, group in enumerate(groups):
+            items = group.get("items") or []
+            for item in items[1:]:
+                if _visible(item):
+                    got.append((i, item.toPlainText(), item, group))
+        if [(i, txt) for i, txt, _it, _g in got] != [(i, txt) for _ref, i, txt, _x, _y, _sz in expected]:
+            return False
+        for (_i, _txt, item, group), (_r, _i2, _t2, x, y, size) in zip(got, expected):
+            if item.font().pointSize() != size:
+                font = item.font()
+                font.setPointSize(size)
+                item.setFont(font)
+                refresh_text_item(item)
+            item.setCenterPos(QPointF(x, y))
+            _maybe_leader(item, group)
+        return True
+
+    def _apply_intervals():
+        expected = list(snap.get("intervals") or [])
+        items = [it for it in (interval_items or []) if _visible(it)]
+        if [it.toPlainText() for it in items] != [txt for txt, _x, _y in expected]:
+            return False
+        for item, (_txt, x, y) in zip(items, expected):
+            item.setCenterPos(QPointF(x, y))
+        return True
+
+    if not _apply_notes():
+        return False
+    if not _apply_chords(False, primary_groups):
+        return False
+    if not _apply_chords(True, ref_groups):
+        return False
+    if not _apply_intervals():
+        return False
+    return True
+
+
+def _store_layout_cache(cache, cache_key, cache_order, snap):
+    if cache is None or cache_key is None:
+        return
+    cache[cache_key] = snap
+    if cache_order is not None:
+        if cache_key in cache_order:
+            cache_order.remove(cache_key)
+        cache_order.append(cache_key)
+        while len(cache_order) > _LAYOUT_CACHE_MAX:
+            old = cache_order.pop(0)
+            cache.pop(old, None)
+    elif len(cache) > _LAYOUT_CACHE_MAX:
+        # dicts stay insertion-ordered; drop the oldest key.
+        try:
+            del cache[next(iter(cache))]
+        except Exception:
+            pass
+
+
 def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
                         title_items=None, extra_items=None, center=None,
-                        chrome_radius=300):
+                        chrome_radius=300, cache=None, cache_key=None,
+                        cache_order=None):
     """Place primary note names outside the circle and pack chord labels.
 
     Notes are one per slot, from the primary scale, in bold blue, just
-    outside that slot's interval label. Chord labels are packed into a
+    outside their node. Interval labels may shift a little to make room. Chord labels are packed into a
     compact block inside each node's region polygon and placed by
     simulated annealing, as close to the scale vertex as possible.
     """
@@ -914,6 +1083,13 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
             note.setVisible(True)
             style_note_label(note)
 
+    global _layout_runs
+    _layout_runs += 1
+    interval_items_early = _interval_items(chrome_items)
+    if cache is not None and cache_key is not None and cache_key in cache:
+        if _apply_layout_snapshot(cache[cache_key], primary_groups, ref_groups, interval_items_early):
+            return
+
     scene_rect = _scene_safe_rect(scene)
     reserved = _corner_rects(scene)
     title_union = QRectF()
@@ -943,13 +1119,15 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
     movable = set()
     for group in groups:
         movable.update(group.get("items", []))
+    interval_items = _interval_items(chrome_items)
+    interval_set = set(interval_items)
     text_rects = []
     obstacle_rects = list(reserved)
     for item in all_items:
         if not _visible(item):
             continue
         if isinstance(item, QGraphicsTextItem):
-            if item in movable:
+            if item in movable or item in interval_set:
                 continue
             r = text_scene_rect(item, pad=2)
             text_rects.append(r)
@@ -969,15 +1147,23 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         except Exception:
             continue
 
+    note_rects = []
     for group in primary_groups:
         items = group.get("items") or []
         if not items:
             continue
-        _place_note_outside(
-            items[0], group, center, chrome_radius, chrome_items,
-            text_rects, node_items, reserved, scene_rect,
-        )
-        obstacle_rects.append(text_scene_rect(items[0], pad=2))
+        note_rects.append(_place_note_near_node(
+            items[0], group, center, chrome_radius,
+            node_items, reserved, scene_rect,
+        ))
+        obstacle_rects.append(note_rects[-1])
+
+    interval_rects = _nudge_interval_labels(
+        interval_items, center, chrome_radius,
+        note_rects, reserved, scene_rect, node_items,
+    )
+    obstacle_rects.extend(interval_rects)
+    text_rects.extend(interval_rects)
 
     _ref_verts, ref_poly = _scale_polygon(ref_groups) if ref_groups else ([], None)
 
@@ -1019,6 +1205,10 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         })
 
     _place_chords_annealed(group_specs, obstacle_rects, edge_lines)
+    _store_layout_cache(
+        cache, cache_key, cache_order,
+        _layout_snapshot(primary_groups, ref_groups, interval_items),
+    )
 
 
 def _text_box(text, font, wrap_width=None):

@@ -910,6 +910,16 @@ class MainWindow(QMainWindow):
     def __init__(self, args):
         super().__init__()
 
+        # Coalesce label layout to once per user action. drawTitle and
+        # drawScale both used to run it, and a mode change calls both.
+        self._layout_timer = QTimer(self)
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.timeout.connect(self._run_label_layout)
+        self._layout_pending = False
+        self._defer_layout = True
+        self._label_layout_cache = {}
+        self._label_layout_cache_order = []
+
         #logging.basicConfig(level=args.loglevel[0])
 
         logger.info('Scale Smithy Started.  The configuration file being used is:')
@@ -1650,7 +1660,44 @@ class MainWindow(QMainWindow):
             self.drawRefScale()
         self.layoutScaleLabels()
 
+    def _label_cache_key(self):
+        ref = self.refScale
+        root = getattr(self, "rootPos", None)
+        root_val = getattr(root, "value", None)
+        if root_val is None:
+            root_val = getattr(self, "angOffset", None)
+        chorder = getattr(self, "chorder", None)
+        return (
+            getattr(self.primaryScale, "name", None),
+            getattr(self.primaryScale, "mode", None),
+            getattr(self.primaryScale, "key", None),
+            getattr(ref, "name", None) if ref else None,
+            getattr(ref, "mode", None) if ref else None,
+            getattr(ref, "key", None) if ref else None,
+            root_val,
+            getattr(self, "chordNameLevel", None),
+            bool(getattr(self, "showStradella", True)),
+            getattr(chorder, "symbology", None) if chorder else None,
+        )
+
     def layoutScaleLabels(self):
+        self._layout_pending = True
+        timer = getattr(self, "_layout_timer", None)
+        if getattr(self, "_defer_layout", True) and timer is not None:
+            if not timer.isActive():
+                timer.start(0)
+            return
+        self.flushLabelLayout()
+
+    def flushLabelLayout(self):
+        """Run a pending label layout now (tests, first show)."""
+        if self._layout_timer.isActive():
+            self._layout_timer.stop()
+        if self._layout_pending:
+            self._run_label_layout()
+
+    def _run_label_layout(self):
+        self._layout_pending = False
         extras = []
         if getattr(self, "chorder", None) is not None:
             extras.extend(self.chorder.graphicItems)
@@ -1664,6 +1711,9 @@ class MainWindow(QMainWindow):
             title_items=getattr(self, "titleItems", None),
             extra_items=extras,
             center=self.scaleCenterPt,
+            cache=self._label_layout_cache,
+            cache_key=self._label_cache_key(),
+            cache_order=self._label_layout_cache_order,
         )
 
     def drawRefScale(self):
@@ -1704,6 +1754,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.flushLabelLayout()
         self.fitViewToScene()
 
     def resizeEvent(self, event):
