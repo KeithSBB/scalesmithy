@@ -280,28 +280,36 @@ def _place_note_outside(item, group, center, chrome_radius, chrome_items,
     slot_outer = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
     br = QGraphicsTextItem.boundingRect(item)
     half_h = br.height() / 2.0
-    # Just past the interval at this slot, close to the vertex. A wide
-    # interval is cleared by a short tangential slide, not by walking out.
-    ideal_r = chrome_radius + 16 + 6 + half_h
-    base_r = min(max(ideal_r, slot_outer + 4 + half_h), ideal_r + 18)
-    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 40, -40)
+    # Just past this slot's interval, with a gap so a two-line name
+    # (Perfect 4th / 5th) is not visually under the note.
+    base_r = slot_outer + 8 + half_h
+    min_r = chrome_radius + 8
+    tangs = tuple(range(0, int(_NOTE_MAX_TANG) + 1, 4))
+    tangs = tuple(t if i == 0 else s * t for t in tangs for i, s in enumerate((1, -1)) if t or i == 0)
     candidates = []
-    for dr in range(0, 20, 2):  # tiny outward first, then inward
+    # Search far enough inward to sit *beside* a wide interval when the
+    # radial "just past it" seat would run off the letter page (Tritone).
+    max_out = 12
+    max_in = max(12, int(base_r - min_r) + 2)
+    for dr in range(0, max(max_out, max_in) + 1, 2):
         for sign in (1, -1) if dr else (1,):
-            radius = base_r + sign * dr if sign == 1 else base_r - dr
-            if radius < chrome_radius + 8:
+            radius = base_r + dr if sign == 1 else base_r - dr
+            if sign == 1 and dr > max_out:
+                continue
+            if radius < min_r:
                 continue
             for tang in tangs:
-                if abs(tang) > _NOTE_MAX_TANG:
-                    continue
                 cx = center.x() + ux * radius + px * tang
                 cy = center.y() + uy * radius + py * tang
-                cost = 8 * abs(radius - ideal_r) + abs(tang)
+                cost = 8 * abs(radius - base_r) + abs(tang)
                 candidates.append((cost, cx, cy))
     candidates.sort()
+    # Inflate interval / reserved boxes so a near miss still counts as a hit.
+    fat_text = [r.adjusted(-6, -6, 6, 6) for r in text_rects]
+    fat_reserved = [r.adjusted(-6, -6, 6, 6) for r in reserved_rects]
     for _, cx, cy in candidates:
         item.setCenterPos(QPointF(cx, cy))
-        if _fits(item, text_rects, node_items, [], reserved_rects, scene_rect):
+        if _fits(item, fat_text, node_items, [], fat_reserved, scene_rect):
             text_rects.append(text_scene_rect(item, pad=2))
             return
     best = None
@@ -310,8 +318,8 @@ def _place_note_outside(item, group, center, chrome_radius, chrome_items,
         rect = text_scene_rect(item, pad=2)
         if not scene_rect.contains(rect):
             continue
-        reserved_hit = any(rect.intersects(r) for r in reserved_rects)
-        text_hit = any(rect.intersects(r) for r in text_rects)
+        reserved_hit = any(rect.intersects(r) for r in fat_reserved)
+        text_hit = any(rect.intersects(r) for r in fat_text)
         score = cost + (10000 if reserved_hit else 0) + (1000 if text_hit else 0)
         if best is None or score < best[0]:
             best = (score, cx, cy)
@@ -507,9 +515,11 @@ def _pack_block(items, ncols, gap=2.0):
 
 
 _SA_OVERLAP = 1_000_000.0
-_SA_OUTSIDE = 80_000.0
+# Containment is a hard constraint, not a softer alternative to overlaps.
+_SA_OUTSIDE = 5_000_000.0
 _SA_DIST = 1.0
 _SA_NODE_CLEAR = 16.0
+_SA_STEPS = 800
 
 
 def _block_rects(placements, bx, by):
@@ -521,23 +531,34 @@ def _block_rects(placements, bx, by):
     return rects
 
 
-def _initial_block_pos(vtx, center_xy, width, height, poly, node_clear=_SA_NODE_CLEAR):
-    vx, vy = _as_xy(vtx)
+def _full_block_inside(placements, x, y, region):
+    if region is None or getattr(region, "is_empty", False):
+        return False
+    for _item, rect in _block_rects(placements, x, y):
+        for px, py in _rect_corners(rect):
+            if not region.covers(Point(px, py)):
+                return False
+    return True
+
+
+def _initial_block_pos(block, center_xy, region, node_clear=_SA_NODE_CLEAR):
+    """Place the whole block inside the region, just inward of the vertex."""
+    vx, vy = _as_xy(block["vtx"])
     cx, cy = center_xy
     dx, dy = cx - vx, cy - vy
     length = math.hypot(dx, dy) or 1.0
     ux, uy = dx / length, dy / length
-    half = 0.5 * (abs(ux) * width + abs(uy) * height)
-    x = vx + ux * (node_clear + half)
-    y = vy + uy * (node_clear + half)
-    if poly is not None and not poly.contains(Point(x, y)):
-        # Walk inward until the block center is inside the region.
-        for step in range(4, int(length), 4):
-            x2 = vx + ux * step
-            y2 = vy + uy * step
-            if poly.contains(Point(x2, y2)):
-                return x2, y2
-    return x, y
+    half = 0.5 * (abs(ux) * block["width"] + abs(uy) * block["height"])
+    start = max(node_clear + half, node_clear + 8)
+    for step in range(int(round(start)), max(int(length) - 4, int(start) + 1), 3):
+        x = vx + ux * step
+        y = vy + uy * step
+        if _full_block_inside(block["placements"], x, y, region):
+            return x, y, True
+    # Fall back to a point on the radial; the anneal / a 1-col reflow may fix it.
+    x = vx + ux * min(start, length * 0.55)
+    y = vy + uy * min(start, length * 0.55)
+    return x, y, _full_block_inside(block["placements"], x, y, region)
 
 
 def _rect_corners(rect):
@@ -552,19 +573,22 @@ def _rect_corners(rect):
 def _chord_cost(blocks, obstacles, edge_lines=None):
     total = 0.0
     overlap = 0.0
+    outside = 0.0
     all_rects = []
     for block in blocks:
         vx, vy = _as_xy(block["vtx"])
-        region = block.get("inset") or block.get("poly")
+        region = block.get("poly")
         rects = _block_rects(block["placements"], block["x"], block["y"])
         for _item, rect in rects:
             if region is not None:
-                outside = 0
+                n_out = 0
                 for px, py in _rect_corners(rect):
                     if not region.covers(Point(px, py)):
-                        outside += 1
-                if outside:
-                    total += _SA_OUTSIDE * outside
+                        n_out += 1
+                if n_out:
+                    hit = _SA_OUTSIDE * n_out
+                    total += hit
+                    outside += hit
             total += _SA_DIST * math.hypot(rect.center().x() - vx, rect.center().y() - vy)
             all_rects.append(rect)
             for obs in obstacles:
@@ -573,6 +597,17 @@ def _chord_cost(blocks, obstacles, edge_lines=None):
                     hit = _SA_OVERLAP * (inter.width() * inter.height() + 1.0)
                     total += hit
                     overlap += hit
+            if edge_lines and rect.width() > 2 and rect.height() > 2:
+                inner = rect.adjusted(1.5, 1.5, -1.5, -1.5)
+                sb = shp_box(inner.left(), inner.top(), inner.right(), inner.bottom())
+                env = (inner.left() - 1, inner.top() - 1, inner.right() + 1, inner.bottom() + 1)
+                for line in edge_lines:
+                    minx, miny, maxx, maxy = line.bounds
+                    if maxx < env[0] or minx > env[2] or maxy < env[1] or miny > env[3]:
+                        continue
+                    if line.intersects(sb):
+                        total += _SA_OVERLAP
+                        overlap += _SA_OVERLAP
         block["_rects"] = rects
     for i, ra in enumerate(all_rects):
         for rb in all_rects[i + 1:]:
@@ -581,7 +616,7 @@ def _chord_cost(blocks, obstacles, edge_lines=None):
                 hit = _SA_OVERLAP * (inter.width() * inter.height() + 1.0)
                 total += hit
                 overlap += hit
-    return total, overlap
+    return total, overlap, outside
 
 
 def _rebuild_block(block, ncols=None, order=None):
@@ -596,40 +631,121 @@ def _rebuild_block(block, ncols=None, order=None):
     return block
 
 
-def _anneal_chord_blocks(blocks, obstacles, edge_lines=None, rng=None, steps=1200):
+def _block_hits(placements, x, y, obstacles, edge_lines=None, extra_rects=None):
+    for _item, rect in _block_rects(placements, x, y):
+        for obs in obstacles:
+            if rect.intersects(obs):
+                return True
+        if extra_rects:
+            for other in extra_rects:
+                if rect.intersects(other):
+                    return True
+        if edge_lines:
+            if rect.width() <= 2 or rect.height() <= 2:
+                continue
+            inner = rect.adjusted(1.5, 1.5, -1.5, -1.5)
+            sb = shp_box(inner.left(), inner.top(), inner.right(), inner.bottom())
+            env = (inner.left() - 1, inner.top() - 1, inner.right() + 1, inner.bottom() + 1)
+            for line in edge_lines:
+                minx, miny, maxx, maxy = line.bounds
+                if maxx < env[0] or minx > env[2] or maxy < env[1] or miny > env[3]:
+                    continue
+                if line.intersects(sb):
+                    return True
+    return False
+
+
+def _search_inside_block(block, center_xy, obstacles, edge_lines, extra_rects):
+    """Walk inward from the vertex until the whole block sits in the region.
+
+    Start close to the vertex. A start offset of half the block size skipped
+    the tight seats that actually fit, leaving only blocked inward leftovers.
+    """
+    region = block.get("poly")
+    vx, vy = _as_xy(block["vtx"])
+    cx, cy = center_xy
+    dx, dy = cx - vx, cy - vy
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    px, py = -uy, ux
+    n = len(block["items"])
+    col_choices = (2, 1) if n >= 3 else ((2, 1) if n == 2 else (1,))
+    best = None
+    tangs = tuple(range(0, 31, 2))
+    tangs = tuple(t if i == 0 else s * t for t in tangs for i, s in enumerate((1, -1)) if t or i == 0)
+    for ncols in col_choices:
+        _rebuild_block(block, ncols=ncols)
+        start = 8
+        for step in range(start, max(start + 1, int(length) - 4), 2):
+            found_at_step = False
+            for tang in tangs:
+                x = vx + ux * step + px * tang
+                y = vy + uy * step + py * tang
+                if not _full_block_inside(block["placements"], x, y, region):
+                    continue
+                if _block_hits(block["placements"], x, y, obstacles, edge_lines, extra_rects):
+                    continue
+                score = step + 0.35 * abs(tang) + (6 if ncols == 1 and n >= 3 else 0)
+                if best is None or score < best[0]:
+                    best = (score, x, y, ncols)
+                    found_at_step = True
+            # Closest valid seat at this layout is enough; farther steps only
+            # move the block away from the vertex.
+            if found_at_step:
+                break
+        if best is not None and best[3] == 2:
+            break
+    if best is None:
+        return False
+    _score, x, y, ncols = best
+    _rebuild_block(block, ncols=ncols)
+    block["x"], block["y"] = x, y
+    return True
+
+
+def _anneal_chord_blocks(blocks, obstacles, edge_lines=None, rng=None, steps=400):
+    """Light polish from a feasible start. Never accept a move that leaves the region."""
     if not blocks:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
     rng = rng or random.Random(42)
-    current, current_overlap = _chord_cost(blocks, obstacles)
+    current, current_overlap, current_outside = _chord_cost(blocks, obstacles, edge_lines)
     best_cost = current
-    best_overlap = current_overlap
+    best_overlap, best_outside = current_overlap, current_outside
     best_snap = [(b["x"], b["y"], b["ncols"], list(b["order"])) for b in blocks]
-    temperature = 70.0
+    temperature = 24.0
     for _step in range(steps):
-        if best_overlap == 0 and best_cost < _SA_OUTSIDE:
+        if best_overlap == 0 and best_outside == 0 and _step >= 40:
             break
         gi = rng.randrange(len(blocks))
         block = blocks[gi]
         saved = (block["x"], block["y"], block["ncols"], list(block["order"]),
                  list(block["placements"]), block["width"], block["height"])
         u = rng.random()
-        if u < 0.75 or len(block["order"]) < 2:
-            sigma = max(1.2, temperature * 0.6)
+        if u < 0.8 or len(block["order"]) < 2:
+            sigma = max(0.8, temperature * 0.5)
             block["x"] += rng.gauss(0.0, sigma)
             block["y"] += rng.gauss(0.0, sigma)
-        elif u < 0.88:
+        elif u < 0.9:
             _rebuild_block(block, ncols=1 if block["ncols"] != 1 else 2)
         else:
             order = list(block["order"])
             i, j = rng.sample(range(len(order)), 2)
             order[i], order[j] = order[j], order[i]
             _rebuild_block(block, order=order)
-        new_cost, new_overlap = _chord_cost(blocks, obstacles)
+        if not _full_block_inside(block["placements"], block["x"], block["y"], block.get("poly")):
+            block["x"], block["y"], block["ncols"], order, plats, w, h = saved
+            block["order"] = order
+            block["placements"] = plats
+            block["width"] = w
+            block["height"] = h
+            temperature *= 0.99
+            continue
+        new_cost, new_overlap, new_outside = _chord_cost(blocks, obstacles, edge_lines)
         delta = new_cost - current
         if delta <= 0 or rng.random() < math.exp(-delta / max(temperature, 1e-6)):
-            current, current_overlap = new_cost, new_overlap
+            current, current_overlap, current_outside = new_cost, new_overlap, new_outside
             if current < best_cost:
-                best_cost, best_overlap = current, current_overlap
+                best_cost, best_overlap, best_outside = current, current_overlap, current_outside
                 best_snap = [(b["x"], b["y"], b["ncols"], list(b["order"])) for b in blocks]
         else:
             block["x"], block["y"], block["ncols"], order, plats, w, h = saved
@@ -637,12 +753,12 @@ def _anneal_chord_blocks(blocks, obstacles, edge_lines=None, rng=None, steps=120
             block["placements"] = plats
             block["width"] = w
             block["height"] = h
-        temperature *= 0.995
+        temperature *= 0.99
     for block, snap in zip(blocks, best_snap):
         x, y, ncols, order = snap
         block["x"], block["y"] = x, y
         _rebuild_block(block, ncols=ncols, order=order)
-    return _chord_cost(blocks, obstacles)
+    return _chord_cost(blocks, obstacles, edge_lines)
 
 
 def _set_chord_font_size(items, size):
@@ -651,6 +767,36 @@ def _set_chord_font_size(items, size):
         font.setPointSize(size)
         item.setFont(font)
         refresh_text_item(item)
+
+
+def _place_one_block(spec, obstacles, edge_lines, placed_rects, sizes=(14, 13, 12, 11, 10)):
+    """Search a contained seat, shrinking only this group's font if needed."""
+    items = list(spec["items"])
+    poly = spec["poly"]
+    block = {
+        "items": items,
+        "order": list(items),
+        "ncols": 2 if len(items) >= 3 else 1,
+        "poly": poly,
+        "inset": poly,
+        "vtx": spec["vtx"],
+        "group": spec["group"],
+        "font_size": sizes[0],
+    }
+    for size in sizes:
+        _set_chord_font_size(items, size)
+        block["font_size"] = size
+        _rebuild_block(block)
+        if _search_inside_block(
+                block, spec["center_xy"], obstacles, edge_lines, placed_rects):
+            return block, True
+        # Space taken by a sibling may be the only problem at this size.
+        if placed_rects and _search_inside_block(
+                block, spec["center_xy"], obstacles, edge_lines, None):
+            return block, True
+    x, y, _ok = _initial_block_pos(block, spec["center_xy"], poly)
+    block["x"], block["y"] = x, y
+    return block, False
 
 
 def _place_chords_annealed(group_specs, obstacles, edge_lines):
@@ -662,64 +808,39 @@ def _place_chords_annealed(group_specs, obstacles, edge_lines):
         return
 
     rng = random.Random(42)
-    last_blocks = None
-    last_cost = None
-    chosen_size = 14
-    for size in (14, 13, 12, 11, 10):
-        _set_chord_font_size(all_items, size)
-        blocks = []
-        for spec in group_specs:
-            items = list(spec["items"])
-            poly = spec["poly"]
-            inset = None
-            if poly is not None and not poly.is_empty:
-                shrunk = poly.buffer(-2.0)
-                if shrunk is not None and not shrunk.is_empty:
-                    if shrunk.geom_type == "MultiPolygon":
-                        shrunk = max(shrunk.geoms, key=lambda g: g.area)
-                    inset = shrunk
-            block = {
-                "items": items,
-                "order": list(items),
-                "ncols": 2 if len(items) >= 3 else 1,
-                "poly": poly,
-                "inset": inset,
-                "vtx": spec["vtx"],
-                "group": spec["group"],
-            }
-            _rebuild_block(block)
-            x, y = _initial_block_pos(
-                spec["vtx"], spec["center_xy"], block["width"], block["height"],
-                inset or poly,
+    # Larger / more crowded groups first, so they claim space near their vertex.
+    ordered_specs = sorted(group_specs, key=lambda s: -len(s["items"]))
+    blocks = []
+    placed_rects = []
+    failed_names = []
+    for spec in ordered_specs:
+        block, ok = _place_one_block(spec, obstacles, edge_lines, placed_rects)
+        if not ok:
+            failed_names.append(
+                "/".join(it.toPlainText().replace("\n", " ") for it in spec["items"])
             )
-            block["x"], block["y"] = x, y
-            blocks.append(block)
-        cost, overlap = _anneal_chord_blocks(blocks, obstacles, rng=rng)
-        last_blocks, last_cost, last_overlap, chosen_size = blocks, cost, overlap, size
-        # Accept a little overflow at the starting size. Only shrink if
-        # a label still overlaps another label, a node, or a reserved item.
-        if overlap == 0:
-            break
-        if size > 10:
-            logger.warning(
-                "Chord labels at %s pt still overlap other items "
-                "(overlap=%.0f, cost=%.0f); trying a smaller font",
-                size, overlap, cost,
+        blocks.append(block)
+        if ok:
+            placed_rects.extend(
+                rect for _it, rect in _block_rects(block["placements"], block["x"], block["y"])
             )
-    if last_overlap:
-        logger.warning(
-            "Chord labels could not all be placed without overlap "
-            "(font=%s pt, overlap=%.0f, cost=%.0f). Keeping the best "
-            "arrangement found.",
-            chosen_size, last_overlap, last_cost,
+    cost, overlap, outside = _chord_cost(blocks, obstacles, edge_lines)
+    if overlap or outside:
+        cost, overlap, outside = _anneal_chord_blocks(
+            blocks, obstacles, edge_lines=edge_lines, rng=rng, steps=400,
         )
-    elif last_cost and last_cost >= _SA_OUTSIDE:
-        logger.warning(
-            "Some chord labels sit slightly outside their node polygons "
-            "(font=%s pt, cost=%.0f) to avoid writing on other labels.",
-            chosen_size, last_cost,
+    elif blocks:
+        cost, overlap, outside = _anneal_chord_blocks(
+            blocks, obstacles, edge_lines=edge_lines, rng=rng, steps=40,
         )
-    for block in last_blocks or []:
+    if overlap or outside or failed_names:
+        logger.warning(
+            "Chord labels could not all be placed inside their node "
+            "regions without overlap (overlap=%.0f, outside=%.0f, "
+            "cost=%.0f, failed=%s). Keeping the best arrangement found.",
+            overlap, outside, cost, failed_names or "none",
+        )
+    for block in blocks:
         for item, dx, dy in block["placements"]:
             item.setCenterPos(QPointF(block["x"] + dx, block["y"] + dy))
         for item, _dx, _dy in block["placements"]:
@@ -730,7 +851,7 @@ def _maybe_leader(item, group):
     vtx = group["vtx"]
     center = group["center"]
     c = item.centerPos()
-    if math.hypot(c.x() - vtx.x(), c.y() - vtx.y()) < 36:
+    if math.hypot(c.x() - vtx.x(), c.y() - vtx.y()) < 70:
         return None
     ux, uy = math.cos(group["angle"]), math.sin(group["angle"])
     off = abs((c.x() - center.x()) * uy - (c.y() - center.y()) * ux)
@@ -880,8 +1001,15 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         chords = [it for it in (group.get("items") or [])[1:] if _visible(it)]
         if not chords:
             continue
-        # Ref regions go to the circle center (rule 1).
+        # Ref regions go to the circle center (rule 1), clipped to the
+        # red scale polygon so a label cannot sit outside the shape.
         poly = _label_region_for_group(index, ref_groups, center_xy)
+        if poly is not None and ref_poly is not None:
+            clipped = poly.intersection(ref_poly)
+            if clipped is not None and not clipped.is_empty:
+                if clipped.geom_type == "MultiPolygon":
+                    clipped = max(clipped.geoms, key=lambda g: g.area)
+                poly = clipped
         group_specs.append({
             "items": chords,
             "poly": poly,
