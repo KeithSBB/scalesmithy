@@ -957,7 +957,9 @@ class MainWindow(QMainWindow):
         if len(self.scales) == 0:
             self.scales = self.defaultScales()
 
-        self.scaleCenterPt = QPointF(0, -40)
+        # Center of the Letter scene. (0, -40) dropped the circle onto the
+        # Stradella rows; (0, 0) keeps a gap above the buttons and below the table.
+        self.scaleCenterPt = QPointF(0, 0)
 
         self.primaryScale = Scale(priScaleName, self.scales[priScaleName], self.scene)
         self.primaryScale.mode = priScaleMode

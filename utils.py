@@ -5,7 +5,11 @@ The utils module contains utility functions
 
 import logging
 import math
+import random
 from enum import Enum
+
+from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import box as shp_box
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QPointF, QLineF, QRectF, QTimer
@@ -266,67 +270,40 @@ def _interval_outer_radius(center, angle, chrome_radius, chrome_items):
     return outer
 
 
-def _note_ring_radius(center, chrome_radius, chrome_items, groups, scene_rect):
-    """One radius just outside every interval label, capped to stay in-scene."""
-    ring = chrome_radius + 16 + 6
-    for item in chrome_items or []:
-        if not isinstance(item, QGraphicsTextItem) or not _visible(item):
-            continue
-        rect = text_scene_rect(item, pad=0)
-        for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
-            ring = max(ring, math.hypot(corner.x() - center.x(), corner.y() - center.y()))
-    ring += 4
-    max_half = 16.0
-    for group in groups or []:
-        if group.get("is_ref"):
-            continue
-        items = group.get("items") or []
-        if not items:
-            continue
-        br = QGraphicsTextItem.boundingRect(items[0])
-        max_half = max(max_half, br.width() / 2.0)
-    half_w = min(center.x() - scene_rect.left(), scene_rect.right() - center.x())
-    cap = half_w - max_half - 4
-    if cap > chrome_radius + 20:
-        ring = min(ring, cap)
-    return ring
-
-
 def _place_note_outside(item, group, center, chrome_radius, chrome_items,
                         text_rects, node_items, reserved_rects, scene_rect,
                         ring_r=None):
+    """Sit the note just outside this slot's interval label, on the radial."""
     angle = group["angle"]
     ux, uy = math.cos(angle), math.sin(angle)
     px, py = -uy, ux
     slot_outer = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
-    if ring_r is None:
-        ring_r = slot_outer + 4
-    # Inner edge of the name sits just outside the shared ring (and this slot).
-    half_h = item.document().size().height() / 2.0
-    base_r = max(ring_r, slot_outer + 4) + half_h
-    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 40, -40, 50, -50, 60, -60)
+    br = QGraphicsTextItem.boundingRect(item)
+    half_h = br.height() / 2.0
+    # Just past the interval at this slot, close to the vertex. A wide
+    # interval is cleared by a short tangential slide, not by walking out.
+    ideal_r = chrome_radius + 16 + 6 + half_h
+    base_r = min(max(ideal_r, slot_outer + 4 + half_h), ideal_r + 18)
+    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 40, -40)
     candidates = []
-    # Stay on the ring. Step inward only so a wide label can clear the
-    # scene edge; never walk out into the table or the bottom margin.
-    for dr in range(0, -40, -2):
-        for tang in tangs:
-            if abs(tang) > _NOTE_MAX_TANG:
-                continue
-            radius = base_r + dr
+    for dr in range(0, 20, 2):  # tiny outward first, then inward
+        for sign in (1, -1) if dr else (1,):
+            radius = base_r + sign * dr if sign == 1 else base_r - dr
             if radius < chrome_radius + 8:
                 continue
-            cx = center.x() + ux * radius + px * tang
-            cy = center.y() + uy * radius + py * tang
-            cost = 4 * abs(dr) + abs(tang)
-            candidates.append((cost, cx, cy))
+            for tang in tangs:
+                if abs(tang) > _NOTE_MAX_TANG:
+                    continue
+                cx = center.x() + ux * radius + px * tang
+                cy = center.y() + uy * radius + py * tang
+                cost = 8 * abs(radius - ideal_r) + abs(tang)
+                candidates.append((cost, cx, cy))
     candidates.sort()
     for _, cx, cy in candidates:
         item.setCenterPos(QPointF(cx, cy))
         if _fits(item, text_rects, node_items, [], reserved_rects, scene_rect):
             text_rects.append(text_scene_rect(item, pad=2))
             return
-    # Last resort still respects the table, interval text, and the scene.
-    # Never pick a reserved (table/corner) hit if a clear-of-table option exists.
     best = None
     for cost, cx, cy in candidates:
         item.setCenterPos(QPointF(cx, cy))
@@ -355,68 +332,398 @@ def _place_note_outside(item, group, center, chrome_radius, chrome_items,
     text_rects.append(text_scene_rect(item, pad=2))
 
 
-def _place_chord(item, group, text_rects, node_items, line_items, reserved_rects,
-                 scene_rect, ref_rs=None):
-    vtx = group["vtx"]
-    angle = group["angle"]
-    rs = group["rs"]
-    center = group["center"]
-    ux, uy = math.cos(angle), math.sin(angle)
-    px, py = -uy, ux
-    node_clear = 14
-    is_ref = bool(group.get("is_ref"))
-    # 0.72*rs walked primary labels into the ref polygon and ref labels
-    # into the middle of the disk. Keep each cluster near its own node.
-    max_in = 72
-    min_r = 0.0
-    max_r = rs - 6
-    if is_ref:
-        min_r = max(rs * 0.45, rs - node_clear - max_in)
-        max_r = rs - 6
-    elif ref_rs:
-        min_r = ref_rs + 8
-        max_in = min(max_in, max(24, int(rs - node_clear - min_r)))
-    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 42, -42, 54, -54, 66, -66, 78, -78)
-    candidates = []
-    for inward in range(0, max(4, max_in + 4), 4):
-        for tang in tangs:
-            cx = vtx.x() - ux * (node_clear + inward) + px * tang
-            cy = vtx.y() - uy * (node_clear + inward) + py * tang
-            r = math.hypot(cx - center.x(), cy - center.y())
-            if r < min_r or r > max_r:
-                continue
-            cost = inward * inward + 1.4 * tang * tang
-            candidates.append((cost, cx, cy))
-    candidates.sort()
-    for _, cx, cy in candidates:
-        item.setCenterPos(QPointF(cx, cy))
-        if _fits(item, text_rects, node_items, line_items, reserved_rects, scene_rect):
-            text_rects.append(text_scene_rect(item, pad=2))
-            return _maybe_leader(item, group)
-    # Last resort: stay in the scale's band and pick the least overlap,
-    # never the old node_clear+20 dump that could land on a sibling label.
-    best = None
-    for cost, cx, cy in candidates:
-        item.setCenterPos(QPointF(cx, cy))
-        rect = text_scene_rect(item, pad=2)
-        if not scene_rect.contains(rect):
-            continue
-        reserved_hit = any(rect.intersects(r) for r in reserved_rects)
-        overlap = 0.0
-        for other in text_rects:
-            if rect.intersects(other):
-                inter = rect.intersected(other)
-                overlap += inter.width() * inter.height()
-        score = overlap * 100.0 + cost + (100000 if reserved_hit else 0)
-        if best is None or score < best[0]:
-            best = (score, cx, cy)
-    if best is not None:
-        item.setCenterPos(QPointF(best[1], best[2]))
-    else:
-        target = min(max_r, max(min_r, rs - node_clear - 20))
-        item.setCenterPos(QPointF(center.x() + ux * target, center.y() + uy * target))
-    text_rects.append(text_scene_rect(item, pad=2))
-    return _maybe_leader(item, group)
+def _as_xy(pt):
+    if hasattr(pt, "x"):
+        return (float(pt.x()), float(pt.y()))
+    return (float(pt[0]), float(pt[1]))
+
+
+def _mid_xy(a, b):
+    ax, ay = _as_xy(a)
+    bx, by = _as_xy(b)
+    return ((ax + bx) / 2.0, (ay + by) / 2.0)
+
+
+def _clean_polygon(coords):
+    if not coords or len(coords) < 3:
+        return None
+    cleaned = [coords[0]]
+    for p in coords[1:]:
+        if math.hypot(p[0] - cleaned[-1][0], p[1] - cleaned[-1][1]) > 1e-6:
+            cleaned.append(p)
+    if len(cleaned) >= 2 and math.hypot(
+            cleaned[0][0] - cleaned[-1][0], cleaned[0][1] - cleaned[-1][1]) < 1e-6:
+        cleaned = cleaned[:-1]
+    if len(cleaned) < 3:
+        return None
+    poly = Polygon(cleaned)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty:
+        return None
+    if poly.geom_type == "MultiPolygon":
+        poly = max(poly.geoms, key=lambda g: g.area)
+    if poly.geom_type != "Polygon" or poly.is_empty:
+        return None
+    if not poly.exterior.is_ccw:
+        poly = Polygon(list(poly.exterior.coords)[::-1])
+    return poly
+
+
+def _scale_polygon(groups):
+    verts = [_as_xy(g["vtx"]) for g in groups]
+    if len(verts) < 3:
+        return verts, None
+    return verts, _clean_polygon(verts)
+
+
+def _collect_points(geom, acc):
+    if geom is None or geom.is_empty:
+        return
+    t = geom.geom_type
+    if t == "Point":
+        acc.append(geom)
+    elif t == "MultiPoint":
+        acc.extend(list(geom.geoms))
+    elif t in ("LineString", "LinearRing"):
+        acc.append(Point(geom.coords[0]))
+        acc.append(Point(geom.coords[-1]))
+    elif hasattr(geom, "geoms"):
+        for sub in geom.geoms:
+            _collect_points(sub, acc)
+
+
+def _first_hit_toward_center(mx, my, cx, cy, ref_poly):
+    line = LineString([(mx, my), (cx, cy)])
+    pts = []
+    _collect_points(line.intersection(ref_poly.boundary), pts)
+    if not pts:
+        _collect_points(line.intersection(ref_poly), pts)
+    if not pts:
+        return None
+    origin = Point(mx, my)
+    return min(pts, key=lambda p: origin.distance(p))
+
+
+def _verts_along_shorter_arc(ref_poly, p0, p1, ref_verts):
+    ring = ref_poly.exterior
+    d0 = ring.project(p0)
+    d1 = ring.project(p1)
+    length = ring.length
+    if length <= 1e-9:
+        return []
+    len_fwd = (d1 - d0) % length
+    len_bwd = (d0 - d1) % length
+    forward = len_fwd <= len_bwd
+    arc_len = len_fwd if forward else len_bwd
+    found = []
+    for v in ref_verts:
+        dv = ring.project(Point(v))
+        on = ((dv - d0) % length) if forward else ((d0 - dv) % length)
+        if 1e-6 < on < arc_len - 1e-6:
+            found.append((on, v))
+    found.sort()
+    return [v for _, v in found]
+
+
+def _kite_to_center(vtx, mid_prev, mid_next, center):
+    return _clean_polygon([vtx, mid_next, center, mid_prev])
+
+
+def _label_region_for_group(index, groups, center_xy, ref_poly=None, ref_verts=None):
+    """Build the label region polygon for one scale-degree node.
+
+    No ref, or a ref-scale node: kite from the vertex through the two
+    edge midpoints to the circle center.
+
+    Primary node with a ref scale present: the same midpoints, then the
+    inward radials to where they meet the ref polygon, plus any ref
+    vertices on the shorter boundary arc between those hits.
+    """
+    n = len(groups)
+    if n == 0:
+        return None
+    verts = [_as_xy(g["vtx"]) for g in groups]
+    v = verts[index]
+    mid_next = _mid_xy(v, verts[(index + 1) % n])
+    mid_prev = _mid_xy(v, verts[(index - 1) % n])
+    if ref_poly is None:
+        return _kite_to_center(v, mid_prev, mid_next, center_xy)
+    i_next = _first_hit_toward_center(
+        mid_next[0], mid_next[1], center_xy[0], center_xy[1], ref_poly)
+    i_prev = _first_hit_toward_center(
+        mid_prev[0], mid_prev[1], center_xy[0], center_xy[1], ref_poly)
+    if i_next is None or i_prev is None:
+        return _kite_to_center(v, mid_prev, mid_next, center_xy)
+    between = _verts_along_shorter_arc(
+        ref_poly, i_next, i_prev, ref_verts or [])
+    coords = [v, mid_next, (i_next.x, i_next.y)]
+    coords.extend(between)
+    coords.append((i_prev.x, i_prev.y))
+    coords.append(mid_prev)
+    poly = _clean_polygon(coords)
+    return poly if poly is not None else _kite_to_center(v, mid_prev, mid_next, center_xy)
+
+
+def _label_size(item):
+    br = QGraphicsTextItem.boundingRect(item)
+    return br.width(), br.height()
+
+
+def _pack_block(items, ncols, gap=2.0):
+    """Pack labels into an axis-aligned block. Offsets are from the block center."""
+    if not items:
+        return [], 0.0, 0.0
+    sizes = [_label_size(it) for it in items]
+    n = len(items)
+    ncols = max(1, min(int(ncols), n))
+    nrows = int(math.ceil(n / ncols))
+    rows = []
+    i = 0
+    for _r in range(nrows):
+        row = []
+        for _c in range(ncols):
+            if i < n:
+                row.append((items[i], sizes[i]))
+                i += 1
+        rows.append(row)
+    col_w = [0.0] * ncols
+    row_h = [0.0] * nrows
+    for r, row in enumerate(rows):
+        for c, (_it, (w, h)) in enumerate(row):
+            col_w[c] = max(col_w[c], w)
+            row_h[r] = max(row_h[r], h)
+    width = sum(col_w) + gap * (ncols - 1)
+    height = sum(row_h) + gap * (nrows - 1)
+    placements = []
+    y = height / 2.0
+    for r, row in enumerate(rows):
+        x = -width / 2.0
+        for c, (it, (w, h)) in enumerate(row):
+            placements.append((it, x + col_w[c] / 2.0, y - row_h[r] / 2.0))
+            x += col_w[c] + gap
+        y -= row_h[r] + gap
+    return placements, width, height
+
+
+_SA_OVERLAP = 1_000_000.0
+_SA_OUTSIDE = 80_000.0
+_SA_DIST = 1.0
+_SA_NODE_CLEAR = 16.0
+
+
+def _block_rects(placements, bx, by):
+    rects = []
+    for item, dx, dy in placements:
+        w, h = _label_size(item)
+        cx, cy = bx + dx, by + dy
+        rects.append((item, QRectF(cx - w / 2.0, cy - h / 2.0, w, h)))
+    return rects
+
+
+def _initial_block_pos(vtx, center_xy, width, height, poly, node_clear=_SA_NODE_CLEAR):
+    vx, vy = _as_xy(vtx)
+    cx, cy = center_xy
+    dx, dy = cx - vx, cy - vy
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    half = 0.5 * (abs(ux) * width + abs(uy) * height)
+    x = vx + ux * (node_clear + half)
+    y = vy + uy * (node_clear + half)
+    if poly is not None and not poly.contains(Point(x, y)):
+        # Walk inward until the block center is inside the region.
+        for step in range(4, int(length), 4):
+            x2 = vx + ux * step
+            y2 = vy + uy * step
+            if poly.contains(Point(x2, y2)):
+                return x2, y2
+    return x, y
+
+
+def _rect_corners(rect):
+    return (
+        (rect.left(), rect.top()),
+        (rect.right(), rect.top()),
+        (rect.left(), rect.bottom()),
+        (rect.right(), rect.bottom()),
+    )
+
+
+def _chord_cost(blocks, obstacles, edge_lines=None):
+    total = 0.0
+    overlap = 0.0
+    all_rects = []
+    for block in blocks:
+        vx, vy = _as_xy(block["vtx"])
+        region = block.get("inset") or block.get("poly")
+        rects = _block_rects(block["placements"], block["x"], block["y"])
+        for _item, rect in rects:
+            if region is not None:
+                outside = 0
+                for px, py in _rect_corners(rect):
+                    if not region.covers(Point(px, py)):
+                        outside += 1
+                if outside:
+                    total += _SA_OUTSIDE * outside
+            total += _SA_DIST * math.hypot(rect.center().x() - vx, rect.center().y() - vy)
+            all_rects.append(rect)
+            for obs in obstacles:
+                if rect.intersects(obs):
+                    inter = rect.intersected(obs)
+                    hit = _SA_OVERLAP * (inter.width() * inter.height() + 1.0)
+                    total += hit
+                    overlap += hit
+        block["_rects"] = rects
+    for i, ra in enumerate(all_rects):
+        for rb in all_rects[i + 1:]:
+            if ra.intersects(rb):
+                inter = ra.intersected(rb)
+                hit = _SA_OVERLAP * (inter.width() * inter.height() + 1.0)
+                total += hit
+                overlap += hit
+    return total, overlap
+
+
+def _rebuild_block(block, ncols=None, order=None):
+    items = list(order) if order is not None else list(block["order"])
+    ncols = block["ncols"] if ncols is None else ncols
+    placements, width, height = _pack_block(items, ncols)
+    block["order"] = items
+    block["ncols"] = max(1, min(ncols, len(items) or 1))
+    block["placements"] = placements
+    block["width"] = width
+    block["height"] = height
+    return block
+
+
+def _anneal_chord_blocks(blocks, obstacles, edge_lines=None, rng=None, steps=1200):
+    if not blocks:
+        return 0.0, 0.0
+    rng = rng or random.Random(42)
+    current, current_overlap = _chord_cost(blocks, obstacles)
+    best_cost = current
+    best_overlap = current_overlap
+    best_snap = [(b["x"], b["y"], b["ncols"], list(b["order"])) for b in blocks]
+    temperature = 70.0
+    for _step in range(steps):
+        if best_overlap == 0 and best_cost < _SA_OUTSIDE:
+            break
+        gi = rng.randrange(len(blocks))
+        block = blocks[gi]
+        saved = (block["x"], block["y"], block["ncols"], list(block["order"]),
+                 list(block["placements"]), block["width"], block["height"])
+        u = rng.random()
+        if u < 0.75 or len(block["order"]) < 2:
+            sigma = max(1.2, temperature * 0.6)
+            block["x"] += rng.gauss(0.0, sigma)
+            block["y"] += rng.gauss(0.0, sigma)
+        elif u < 0.88:
+            _rebuild_block(block, ncols=1 if block["ncols"] != 1 else 2)
+        else:
+            order = list(block["order"])
+            i, j = rng.sample(range(len(order)), 2)
+            order[i], order[j] = order[j], order[i]
+            _rebuild_block(block, order=order)
+        new_cost, new_overlap = _chord_cost(blocks, obstacles)
+        delta = new_cost - current
+        if delta <= 0 or rng.random() < math.exp(-delta / max(temperature, 1e-6)):
+            current, current_overlap = new_cost, new_overlap
+            if current < best_cost:
+                best_cost, best_overlap = current, current_overlap
+                best_snap = [(b["x"], b["y"], b["ncols"], list(b["order"])) for b in blocks]
+        else:
+            block["x"], block["y"], block["ncols"], order, plats, w, h = saved
+            block["order"] = order
+            block["placements"] = plats
+            block["width"] = w
+            block["height"] = h
+        temperature *= 0.995
+    for block, snap in zip(blocks, best_snap):
+        x, y, ncols, order = snap
+        block["x"], block["y"] = x, y
+        _rebuild_block(block, ncols=ncols, order=order)
+    return _chord_cost(blocks, obstacles)
+
+
+def _set_chord_font_size(items, size):
+    for item in items:
+        font = item.font()
+        font.setPointSize(size)
+        item.setFont(font)
+        refresh_text_item(item)
+
+
+def _place_chords_annealed(group_specs, obstacles, edge_lines):
+    """Place each node's chord labels inside its region, close to the vertex."""
+    all_items = []
+    for spec in group_specs:
+        all_items.extend(spec["items"])
+    if not all_items:
+        return
+
+    rng = random.Random(42)
+    last_blocks = None
+    last_cost = None
+    chosen_size = 14
+    for size in (14, 13, 12, 11, 10):
+        _set_chord_font_size(all_items, size)
+        blocks = []
+        for spec in group_specs:
+            items = list(spec["items"])
+            poly = spec["poly"]
+            inset = None
+            if poly is not None and not poly.is_empty:
+                shrunk = poly.buffer(-2.0)
+                if shrunk is not None and not shrunk.is_empty:
+                    if shrunk.geom_type == "MultiPolygon":
+                        shrunk = max(shrunk.geoms, key=lambda g: g.area)
+                    inset = shrunk
+            block = {
+                "items": items,
+                "order": list(items),
+                "ncols": 2 if len(items) >= 3 else 1,
+                "poly": poly,
+                "inset": inset,
+                "vtx": spec["vtx"],
+                "group": spec["group"],
+            }
+            _rebuild_block(block)
+            x, y = _initial_block_pos(
+                spec["vtx"], spec["center_xy"], block["width"], block["height"],
+                inset or poly,
+            )
+            block["x"], block["y"] = x, y
+            blocks.append(block)
+        cost, overlap = _anneal_chord_blocks(blocks, obstacles, rng=rng)
+        last_blocks, last_cost, last_overlap, chosen_size = blocks, cost, overlap, size
+        # Accept a little overflow at the starting size. Only shrink if
+        # a label still overlaps another label, a node, or a reserved item.
+        if overlap == 0:
+            break
+        if size > 10:
+            logger.warning(
+                "Chord labels at %s pt still overlap other items "
+                "(overlap=%.0f, cost=%.0f); trying a smaller font",
+                size, overlap, cost,
+            )
+    if last_overlap:
+        logger.warning(
+            "Chord labels could not all be placed without overlap "
+            "(font=%s pt, overlap=%.0f, cost=%.0f). Keeping the best "
+            "arrangement found.",
+            chosen_size, last_overlap, last_cost,
+        )
+    elif last_cost and last_cost >= _SA_OUTSIDE:
+        logger.warning(
+            "Some chord labels sit slightly outside their node polygons "
+            "(font=%s pt, cost=%.0f) to avoid writing on other labels.",
+            chosen_size, last_cost,
+        )
+    for block in last_blocks or []:
+        for item, dx, dy in block["placements"]:
+            item.setCenterPos(QPointF(block["x"] + dx, block["y"] + dy))
+        for item, _dx, _dy in block["placements"]:
+            _maybe_leader(item, block["group"])
 
 
 def _maybe_leader(item, group):
@@ -453,21 +760,24 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
                         chrome_radius=300):
     """Place primary note names outside the circle and pack chord labels.
 
-    Notes are one per slot, taken from the primary scale, in bold blue.
-    Chord labels from both scales are placed by a greedy bounding-box pass.
+    Notes are one per slot, from the primary scale, in bold blue, just
+    outside that slot's interval label. Chord labels are packed into a
+    compact block inside each node's region polygon and placed by
+    simulated annealing, as close to the scale vertex as possible.
     """
     _clear_leaders(primary)
     _clear_leaders(ref)
 
-    groups = list(getattr(primary, "labelGroups", []) or [])
-    if ref is not None:
-        groups.extend(getattr(ref, "labelGroups", []) or [])
+    primary_groups = list(getattr(primary, "labelGroups", []) or [])
+    ref_groups = list(getattr(ref, "labelGroups", []) or []) if ref is not None else []
+    groups = primary_groups + ref_groups
 
     if center is None:
         if groups:
             center = groups[0]["center"]
         else:
-            center = QPointF(0, -40)
+            center = QPointF(0, 0)
+    center_xy = _as_xy(center)
 
     for group in groups:
         items = [it for it in group.get("items", []) if _item_alive(it)]
@@ -513,44 +823,74 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
     for group in groups:
         movable.update(group.get("items", []))
     text_rects = []
+    obstacle_rects = list(reserved)
     for item in all_items:
-        if not isinstance(item, QGraphicsTextItem) or not _visible(item):
+        if not _visible(item):
             continue
-        if item in movable:
+        if isinstance(item, QGraphicsTextItem):
+            if item in movable:
+                continue
+            r = text_scene_rect(item, pad=2)
+            text_rects.append(r)
+            obstacle_rects.append(r)
+        elif isinstance(item, QGraphicsEllipseItem):
+            br = item.sceneBoundingRect()
+            # Nodes (~10-20) and Stradella buttons (~46), not the big rings.
+            if 1 < max(br.width(), br.height()) <= 56:
+                obstacle_rects.append(br.adjusted(-1, -1, 1, 1))
+
+    edge_lines = []
+    for line in line_items:
+        try:
+            sl = line.line()
+            p1, p2 = line.mapToScene(sl.p1()), line.mapToScene(sl.p2())
+            edge_lines.append(LineString([(p1.x(), p1.y()), (p2.x(), p2.y())]))
+        except Exception:
             continue
-        text_rects.append(text_scene_rect(item, pad=2))
 
-    ref_rs = None
-    if ref is not None:
-        for group in getattr(ref, "labelGroups", []) or []:
-            if group.get("rs"):
-                ref_rs = group["rs"]
-                break
-        if ref_rs is None:
-            ref_rs = 200.0
-
-    ring_r = _note_ring_radius(center, chrome_radius, chrome_items, groups, scene_rect)
-
-    for group in groups:
+    for group in primary_groups:
         items = group.get("items") or []
-        if group.get("is_ref") or not items:
+        if not items:
             continue
         _place_note_outside(
             items[0], group, center, chrome_radius, chrome_items,
             text_rects, node_items, reserved, scene_rect,
-            ring_r=ring_r,
         )
+        obstacle_rects.append(text_scene_rect(items[0], pad=2))
 
-    for group in groups:
+    _ref_verts, ref_poly = _scale_polygon(ref_groups) if ref_groups else ([], None)
+
+    group_specs = []
+    for index, group in enumerate(primary_groups):
         chords = [it for it in (group.get("items") or [])[1:] if _visible(it)]
-        # Place wide labels first so a compact cluster can form around them.
-        chords.sort(key=lambda it: -QGraphicsTextItem.boundingRect(it).width())
-        for item in chords:
-            refresh_text_item(item)
-            _place_chord(
-                item, group, text_rects, node_items, line_items, reserved,
-                scene_rect, ref_rs=ref_rs,
-            )
+        if not chords:
+            continue
+        poly = _label_region_for_group(
+            index, primary_groups, center_xy,
+            ref_poly=ref_poly, ref_verts=_ref_verts,
+        )
+        group_specs.append({
+            "items": chords,
+            "poly": poly,
+            "vtx": group["vtx"],
+            "center_xy": center_xy,
+            "group": group,
+        })
+    for index, group in enumerate(ref_groups):
+        chords = [it for it in (group.get("items") or [])[1:] if _visible(it)]
+        if not chords:
+            continue
+        # Ref regions go to the circle center (rule 1).
+        poly = _label_region_for_group(index, ref_groups, center_xy)
+        group_specs.append({
+            "items": chords,
+            "poly": poly,
+            "vtx": group["vtx"],
+            "center_xy": center_xy,
+            "group": group,
+        })
+
+    _place_chords_annealed(group_specs, obstacle_rects, edge_lines)
 
 
 def _text_box(text, font, wrap_width=None):
