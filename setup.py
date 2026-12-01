@@ -28,6 +28,7 @@ setup(
         'PyQt6>=6.8',
         'mido>=1.3.3',
         'python-rtmidi>=1.5.8',
+        'shapely>=2.0',
     ],
     entry_points={
         'console_scripts': [

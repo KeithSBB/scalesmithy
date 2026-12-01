@@ -16,7 +16,7 @@ from enum import Enum
 from math import sin, cos, pi
 from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
+from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QRectF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
 from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
@@ -47,7 +47,7 @@ logger = setup_logger(
 
 
 from musicalclasses import Scale, Chorder, StradellaBass, ChordLevel, ChordSymbol, MidiPattern
-from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem
+from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem, layout_scale_labels, draw_family_mode_table
 
 
 def _in_site_packages(path):
@@ -910,6 +910,16 @@ class MainWindow(QMainWindow):
     def __init__(self, args):
         super().__init__()
 
+        # Coalesce label layout to once per user action. drawTitle and
+        # drawScale both used to run it, and a mode change calls both.
+        self._layout_timer = QTimer(self)
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.timeout.connect(self._run_label_layout)
+        self._layout_pending = False
+        self._defer_layout = True
+        self._label_layout_cache = {}
+        self._label_layout_cache_order = []
+
         #logging.basicConfig(level=args.loglevel[0])
 
         logger.info('Scale Smithy Started.  The configuration file being used is:')
@@ -935,10 +945,16 @@ class MainWindow(QMainWindow):
         # scale and mode titles
         self.scaleFamilyGI = None
         self.modeGI = None
+        self.titleItems = []
 
-        # set the graphics scene size and the app window size
-        self.scene = QGraphicsScene(-420, -490, 840, 980)
+        # Scene is US Letter portrait (8.5 x 11) in aspect: 840 x 1087.
+        # File > Print already renders this scene into the printer page
+        # with KeepAspectRatio, so Letter paper shows the full graphic.
+        self.scene = QGraphicsScene(-420, -543, 840, 1087)
         self.view = QGraphicsView(self.scene)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.fixyxfm = QTransform()
         self.fixyxfm.scale(1, -1)
@@ -951,7 +967,9 @@ class MainWindow(QMainWindow):
         if len(self.scales) == 0:
             self.scales = self.defaultScales()
 
-        self.scaleCenterPt = QPointF(0, 20)
+        # Center of the Letter scene. (0, -40) dropped the circle onto the
+        # Stradella rows; (0, 0) keeps a gap above the buttons and below the table.
+        self.scaleCenterPt = QPointF(0, 0)
 
         self.primaryScale = Scale(priScaleName, self.scales[priScaleName], self.scene)
         self.primaryScale.mode = priScaleMode
@@ -1072,7 +1090,11 @@ class MainWindow(QMainWindow):
         #Qtimer for random run
         self.timer = QTimer(self, timeout=self.update_ran)
 
-        self.stradella =  StradellaBass(self.scene, 10, -410, self.pen)
+        # Two relative Stradella rows (bass + counterbass) are scene items,
+        # not separate widgets. Place them in the lower Letter margin so they
+        # sit below the circle, notes, and interval names, and still print
+        # with File > Print.
+        self.stradella =  StradellaBass(self.scene, 10, -460, self.pen)
 
         # draw chromatic circle and stradella layout 
         self.drawChromCircle(centerPt=self.scaleCenterPt)
@@ -1415,9 +1437,12 @@ class MainWindow(QMainWindow):
         if self.refScale:
             self.refScale.deleteGraphicItems()
             self.refScale = None
+            self.drawTitle()
 
     def setRef(self):
-        self.clearRef()
+        if self.refScale:
+            self.refScale.deleteGraphicItems()
+            self.refScale = None
         refScaleName = copy.deepcopy(self.primaryScale.name)
         refScaleMode = copy.deepcopy(self.primaryScale.mode)
         refScaleKey = copy.deepcopy(self.primaryScale.key)
@@ -1425,6 +1450,7 @@ class MainWindow(QMainWindow):
         self.refScale.mode = refScaleMode
         self.refScale.key = refScaleKey
         self.drawRefScale()
+        self.drawTitle()
 
     def swapRef(self):
         tmp = self.primaryScale
@@ -1548,21 +1574,33 @@ class MainWindow(QMainWindow):
 
 
     def drawTitle(self):
-        if  self.scaleFamilyGI:
-            self.scene.removeItem(self.scaleFamilyGI)
-            del self.scaleFamilyGI
+        for item in list(self.titleItems or []):
+            if item is not None:
+                try:
+                    scene = item.scene() if callable(getattr(item, "scene", None)) else getattr(item, "scene", None)
+                    if scene is not None:
+                        self.scene.removeItem(item)
+                except RuntimeError:
+                    pass
+        self.titleItems = []
+        self.scaleFamilyGI = None
+        self.modeGI = None
 
-        self.scaleFamilyGI = drawText(self.scene, QPointF(-380, 440), f"Family: {self.primaryScale.name}", size=20,
-                                          position=Pos.LEFT_CENTER)
+        ref_name = self.refScale.name if self.refScale else None
+        ref_mode = self.refScale.mode if self.refScale else None
+        items, family_gi, mode_gi = draw_family_mode_table(
+            self.scene,
+            self.primaryScale.name,
+            self.primaryScale.mode,
+            ref_name,
+            ref_mode,
+        )
+        self.titleItems = items
+        self.scaleFamilyGI = family_gi
+        self.modeGI = mode_gi
 
-        if  self.modeGI:
-            self.scene.removeItem(self.modeGI)
-            del self.modeGI
-
-        self.modeGI = drawText(self.scene, QPointF(-380, 410), f"Mode: {self.primaryScale.mode}", size=20,
-                                   position=Pos.LEFT_CENTER)
-        
         self.chorder.drawChordKey(380, 410)
+        self.layoutScaleLabels()
 
     def drawChromCircle(self, centerPt=QPointF(0,0), dia=600, pen=None):
         "this method draws the chromatic circle with intervals identified"
@@ -1575,7 +1613,7 @@ class MainWindow(QMainWindow):
         self.chromeCircleGraphics = []
 
         r = dia / 2
-        rt = r + 10  # radial offset for adding text outside circle
+        rt = r + 16  # radial offset so interval names clear the 20px nodes
         ndia = 20  # note diameter
 
         intervals = ["Root", "min 2nd", "Maj 2nd", "min 3rd", "Maj 3rd", "Perfect\n 4th", "Tritone", "Perfect\n 5th",
@@ -1620,6 +1658,63 @@ class MainWindow(QMainWindow):
 
         if self.refScale:
             self.drawRefScale()
+        self.layoutScaleLabels()
+
+    def _label_cache_key(self):
+        ref = self.refScale
+        root = getattr(self, "rootPos", None)
+        root_val = getattr(root, "value", None)
+        if root_val is None:
+            root_val = getattr(self, "angOffset", None)
+        chorder = getattr(self, "chorder", None)
+        return (
+            getattr(self.primaryScale, "name", None),
+            getattr(self.primaryScale, "mode", None),
+            getattr(self.primaryScale, "key", None),
+            getattr(ref, "name", None) if ref else None,
+            getattr(ref, "mode", None) if ref else None,
+            getattr(ref, "key", None) if ref else None,
+            root_val,
+            getattr(self, "chordNameLevel", None),
+            bool(getattr(self, "showStradella", True)),
+            getattr(chorder, "symbology", None) if chorder else None,
+        )
+
+    def layoutScaleLabels(self):
+        self._layout_pending = True
+        timer = getattr(self, "_layout_timer", None)
+        if getattr(self, "_defer_layout", True) and timer is not None:
+            if not timer.isActive():
+                timer.start(0)
+            return
+        self.flushLabelLayout()
+
+    def flushLabelLayout(self):
+        """Run a pending label layout now (tests, first show)."""
+        if self._layout_timer.isActive():
+            self._layout_timer.stop()
+        if self._layout_pending:
+            self._run_label_layout()
+
+    def _run_label_layout(self):
+        self._layout_pending = False
+        extras = []
+        if getattr(self, "chorder", None) is not None:
+            extras.extend(self.chorder.graphicItems)
+        if getattr(self, "stradella", None) is not None:
+            extras.extend(self.stradella.graphicItems)
+        layout_scale_labels(
+            self.scene,
+            self.primaryScale,
+            self.refScale,
+            chrome_items=self.chromeCircleGraphics,
+            title_items=getattr(self, "titleItems", None),
+            extra_items=extras,
+            center=self.scaleCenterPt,
+            cache=self._label_layout_cache,
+            cache_key=self._label_cache_key(),
+            cache_order=self._label_layout_cache_order,
+        )
 
     def drawRefScale(self):
         # check that a key is selected
@@ -1637,8 +1732,34 @@ class MainWindow(QMainWindow):
         self.refScale.drawScale(self.scaleCenterPt,
                                 rmax,
                                 angOffset, pen, self.chordNameLevel,
-                                self.chorder, alignNote=self.primaryScale.key,
-                                chordTextDepthFactor=0.50)
+                                self.chorder, alignNote=self.primaryScale.key)
+
+    def fitViewToScene(self):
+        """Scale the y-flipped view so the whole Letter scene is visible."""
+        view = self.view
+        sr = self.scene.sceneRect()
+        vp = view.viewport().rect()
+        if vp.width() < 2 or vp.height() < 2 or sr.width() <= 0 or sr.height() <= 0:
+            return
+        margin = 2
+        scale = min((vp.width() - 2 * margin) / sr.width(),
+                    (vp.height() - 2 * margin) / sr.height())
+        if scale <= 0:
+            return
+        xfm = QTransform()
+        xfm.translate(vp.width() / 2, vp.height() / 2)
+        xfm.scale(scale, -scale)
+        xfm.translate(-sr.center().x(), -sr.center().y())
+        view.setTransform(xfm)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.flushLabelLayout()
+        self.fitViewToScene()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fitViewToScene()
 
     def print(self):
         printer = QPrinter()
@@ -1651,32 +1772,30 @@ class MainWindow(QMainWindow):
             printer.setPageLayout(layout)
 
             painter = QPainter(printer)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-            page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
+            page = printer.pageRect(QPrinter.Unit.DevicePixel)
             scene_rect = self.scene.sceneRect()
-
-            # Calculate the centered position
-            centered_x = page_rect.left() + (page_rect.width() - scene_rect.width()) / 2
-            centered_y = page_rect.top() + (page_rect.height() - scene_rect.height()) / 2
-
-            pxfm = QTransform()
-            pxfm.scale(1, -1)
-            pxfm.translate(centered_x, -(centered_y + (scene_rect.height())))
-            painter.setTransform(pxfm)
-
-            # paperRect is the physical sheet, pageRect is the printable zone
-            # Use pageRect to ensure we stay within hardware limitations
-            target_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
-
-            # Render the scene
-            # We pass target_rect as the second argument (the target)
+            # Fit the Letter-aspect scene into the printable area. Scene +y
+            # is visually up, so flip like the view. A 1:1 painter transform
+            # plus render-to-pageRect used to map the graphic into a corner.
+            sx = page.width() / scene_rect.width()
+            sy = page.height() / scene_rect.height()
+            scale = min(sx, sy)
+            tw = scene_rect.width() * scale
+            th = scene_rect.height() * scale
+            x = page.left() + (page.width() - tw) / 2.0
+            y = page.top() + (page.height() - th) / 2.0
+            page_bottom = page.top() + page.height()
+            painter.translate(0, page_bottom)
+            painter.scale(1, -1)
+            flipped = QRectF(x, page_bottom - (y + th), tw, th)
             self.scene.render(
                 painter,
-                target_rect,
-                self.scene.sceneRect(),
-                Qt.AspectRatioMode.KeepAspectRatio
+                flipped,
+                scene_rect,
+                Qt.AspectRatioMode.KeepAspectRatio,
             )
-
             painter.end()
 
     def image(self):

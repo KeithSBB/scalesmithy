@@ -178,6 +178,9 @@ def window(qapp):
     win = scalesmithy.MainWindow(scalesmithy.args)
     # Don't let closeEvent rewrite the shared test settings.
     win.closeEvent = lambda event: event.accept()
+    # Tests assert positions immediately, so don't defer layout to a timer.
+    win._defer_layout = False
+    win.flushLabelLayout()
     yield win
     win.close()
 
@@ -203,7 +206,7 @@ def test_canonical_key_maps_plain_names(plain, stored):
 def test_window_opens_on_ionian(window):
     assert window.primaryScale.mode == "Ionian - Major"
     assert window.primaryScale.modeIndx == 0
-    assert window.modeGI.toPlainText() == "Mode: Ionian - Major"
+    assert window.modeGI.toPlainText() == "Ionian - Major"
     assert checked_modes(window) == ["Ionian - Major"]
 
 
@@ -220,8 +223,8 @@ def test_find_scale_applies_found_mode_and_key(window, case):
     assert scale.notes == notes
     assert scale.noteSemitonePositions == positions
     assert window.currentMode == mode
-    assert window.modeGI.toPlainText() == f"Mode: {mode}"
-    assert window.scaleFamilyGI.toPlainText() == f"Family: {family}"
+    assert window.modeGI.toPlainText() == mode
+    assert window.scaleFamilyGI.toPlainText() == family
     assert checked_modes(window) == [mode]
 
 
@@ -269,7 +272,7 @@ def test_set_before_find_leaves_scene_and_scale(window):
     assert window.primaryScale.key == "G"
     assert window.primaryScale.notes == notes
     assert window.modeGI is title
-    assert title.toPlainText() == "Mode: Lydian"
+    assert title.toPlainText() == "Lydian"
     assert list(window.primaryScale.graphicItems) == graphics
     assert len(window.scene.items()) == scene_count
 
@@ -329,4 +332,4 @@ def test_mode_menu_still_changes_mode(window):
     assert window.primaryScale.key == "D"
     assert window.primaryScale.notes[2] == F_SHARP
     assert checked_modes(window) == ["Ionian - Major"]
-    assert window.modeGI.toPlainText() == "Mode: Ionian - Major"
+    assert window.modeGI.toPlainText() == "Ionian - Major"

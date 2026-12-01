@@ -12,9 +12,9 @@ from math import cos, radians, sin
 import mido
 from PyQt6.QtCore import QObject, QPointF, Qt, QThread, pyqtSignal
 
-from PyQt6.QtWidgets import  QMessageBox, QGraphicsPolygonItem
+from PyQt6.QtWidgets import  QMessageBox
 
-from utils import Cumulative, drawText, Pos, drawCircle, drawLine, Pens, TextPentagonContainer
+from utils import Cumulative, drawText, Pos, drawCircle, drawLine, Pens
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ class Scale:
         self.CalculateModeNotePositions()
         self.CalculateNoteNames()
         self.graphicItems = []
+        self.labelGroups = []
         self.noteMidiNum = dict(zip(Scale.allKeys, [0, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71]))
 
     @property
@@ -162,7 +163,7 @@ class Scale:
                            enumerate(Scale.allKeys[1:])]
             self._notes = [self.notes[i] for i in self._noteSemitonePositions[:-1]]
 
-    def drawScale(self, centerPt, rs, angOffset, pen, chordLevel, chorder, alignNote=None, chordTextDepthFactor=0.75):
+    def drawScale(self, centerPt, rs, angOffset, pen, chordLevel, chorder, alignNote=None):
         '''
         This method draws the scale centered at x0, y0 with a radius of rs,
         an angular offset (root position), QPen to use (color, etc), chordlevel to display (simple, all, etc.),
@@ -172,13 +173,9 @@ class Scale:
         # delete current scale graphics
         self.deleteGraphicItems()
 
-        # If this is a reference scale (alignNote) then draw the scale family and mode in the center
-        #  and calculate the semitone delate required to align notes between the primary and reference.
+        # If this is a reference scale (alignNote), calculate the semitone
+        # delta required to align notes between the primary and reference.
         if alignNote:
-            self.graphicItems.append(
-                    drawText(self.scene, centerPt - QPointF(0, 10), self.name, 14, position=Pos.CENTER, pen=pen))
-            self.graphicItems.append(
-                    drawText(self.scene, centerPt + QPointF(0, 10), self.mode, 14, position=Pos.CENTER, pen=pen))
             semitoneDelta = (Scale.allKeys.index(Scale.canonicalKey(self._key)) -
                              Scale.allKeys.index(Scale.canonicalKey(alignNote)))
         else:
@@ -224,7 +221,8 @@ class Scale:
                     # This is where the graphical text items are created, all at the same point
                     if cindx == 0:
                         gitem = drawText(self.scene, QPointF(xt, yt),
-                                         chName, size=14, position=Pos.RADIAL_IN, pen=pen)
+                                         chName, size=14, position=Pos.RADIAL_IN,
+                                         refPt=centerPt, pen=pen)
                         self.graphicItems.append(gitem)
                         tmpgitems.append(gitem)
 
@@ -247,35 +245,18 @@ class Scale:
                     self.graphicItems.append(gitem)
                     tmpgitems.append(gitem)
 
-                '''Approach
-                change tmpgitems into a queue where items and be read and popped off it
-                While tmpgitems is not empty:
-                1. start with the first graphicaltextitem in the queue which is the note or scaledeg
-                    by placing it in the vertex position
-                2. Read the next item in tmptems
-                3. Position item in the next otter ring referenced to the
-                    previous item in the queue and the txtpolygonitem edges or other items 
-                4. check that the item point are not outside the txtpoly boundary. If they are then
-                   reposition the item to yet another outter ring and go back to step 3.  If the entire item is outside the
-                   txtpoly then stop.  Otherwise,
-                5. pop the item off tmpgitems. 
-                6. repeat while..
-                '''
-                # tmpgitem contains all the text graphic items and their bounding rectangles
-                # these will be used to adjust their postions for good layout
-
-
-
-                # txtPoly defines a pentagon boundery that reqires text to stay within it
-                txtPoly = TextPentagonContainer( relchordtonepos, rt, vtxPt, centerPt, chordTextDepthFactor )
-                txtPoly.gTxtItems = tmpgitems
-                txtPoly.layoutGrphTxtItems()
-
-                if logger.getEffectiveLevel() == logging.DEBUG:
-                    polyItem = QGraphicsPolygonItem(txtPoly)
-                    self.scene.addItem(polyItem)
-                    self.graphicItems.append(polyItem)
-
+                # Labels are collected here and placed later by layout_scale_labels
+                # once both the primary and reference scales have been drawn.
+                self.labelGroups.append({
+                    "vtx": vtxPt,
+                    "center": centerPt,
+                    "rs": rs,
+                    "angle": a,
+                    "slot": (semitoneIndx + semitoneDelta) % 12,
+                    "items": list(tmpgitems),
+                    "is_ref": bool(alignNote),
+                    "scale": self,
+                })
 
             scpt = QPointF(x, y)
             # Draw a small circle at the scaledeg  vertex
@@ -296,6 +277,7 @@ class Scale:
             self.scene.removeItem(anItem)
             del anItem
         self.graphicItems = []
+        self.labelGroups = []
 
     def playNote(self, port, midiNote, duration):
         # Send MIDI message (e.g., note on)
