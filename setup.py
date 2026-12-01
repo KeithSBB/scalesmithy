@@ -2,7 +2,7 @@ from setuptools import setup
 
 setup(
     name='scalesmithy',
-    version='0.1.0',
+    version='2.0.0',
     py_modules=['musicalclasses', 'utils', 'scalesmithy', 'logutils'],
     packages=['scalesmithy_data'],
     package_data={
