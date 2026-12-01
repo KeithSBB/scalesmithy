@@ -1078,7 +1078,11 @@ class MainWindow(QMainWindow):
         #Qtimer for random run
         self.timer = QTimer(self, timeout=self.update_ran)
 
-        self.stradella =  StradellaBass(self.scene, 10, -410, self.pen)
+        # Two relative Stradella rows (bass + counterbass) are scene items,
+        # not separate widgets. Place them in the lower Letter margin so they
+        # sit below the circle, notes, and interval names, and still print
+        # with File > Print.
+        self.stradella =  StradellaBass(self.scene, 10, -460, self.pen)
 
         # draw chromatic circle and stradella layout 
         self.drawChromCircle(centerPt=self.scaleCenterPt)
