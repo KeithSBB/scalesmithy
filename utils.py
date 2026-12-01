@@ -24,12 +24,12 @@ NOTE_NAME_COLOR = QColor("#1565c0")
 _SCENE_MARGIN = 6.0
 _ORNAMENT_W = 93.75
 _ORNAMENT_H = 91.75
-_TABLE_TOP = 458.0  # visual top; leaves a margin below scene y=490
 _TABLE_FLOOR = 360.0  # keep the table above the top note ring
 _TABLE_MAX_WIDTH = 560.0
-# Notes stay on or just beside their own radial, just past the interval label.
-_NOTE_MAX_TANG = 40.0
-_NOTE_MAX_EXTRA_R = 18.0
+# Notes stay on a shared ring just outside the interval labels, with a
+# small tangential slide only when a wide name would hit an interval or
+# the scene edge.
+_NOTE_MAX_TANG = 60.0
 _TABLE_TOP_MARGIN = 32.0
 
 
@@ -74,8 +74,6 @@ def refresh_text_item(item):
     item.width = item.document().idealWidth()
     item.height = item.document().size().height()
     item.rect = QGraphicsTextItem.boundingRect(item)
-    item.rect.setHeight(item.rect.height() - 7)
-    item.rect.setY(7.5)
 
 
 def text_scene_rect(item, pad=2.0):
@@ -246,88 +244,147 @@ def _fits(item, text_rects, node_items, line_items, reserved_rects, scene_rect, 
 
 
 def _interval_outer_radius(center, angle, chrome_radius, chrome_items):
+    """Outward extent of the interval label on this slot's radial only."""
     ux, uy = math.cos(angle), math.sin(angle)
-    outer = chrome_radius + 10
+    outer = chrome_radius + 16
+    slot_cos = math.cos(math.radians(18))
+    for item in chrome_items or []:
+        if not isinstance(item, QGraphicsTextItem) or not _visible(item):
+            continue
+        rect = text_scene_rect(item, pad=0)
+        mid = rect.center()
+        mx, my = mid.x() - center.x(), mid.y() - center.y()
+        dist = math.hypot(mx, my)
+        if dist < 1 or (mx * ux + my * uy) / dist < slot_cos:
+            continue
+        for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+            dx = corner.x() - center.x()
+            dy = corner.y() - center.y()
+            proj = dx * ux + dy * uy
+            if proj > 0:
+                outer = max(outer, proj)
+    return outer
+
+
+def _note_ring_radius(center, chrome_radius, chrome_items, groups, scene_rect):
+    """One radius just outside every interval label, capped to stay in-scene."""
+    ring = chrome_radius + 16 + 6
     for item in chrome_items or []:
         if not isinstance(item, QGraphicsTextItem) or not _visible(item):
             continue
         rect = text_scene_rect(item, pad=0)
         for corner in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
-            dx = corner.x() - center.x()
-            dy = corner.y() - center.y()
-            if dx * ux + dy * uy <= 0:
-                continue
-            outer = max(outer, math.hypot(dx, dy))
-    return outer
+            ring = max(ring, math.hypot(corner.x() - center.x(), corner.y() - center.y()))
+    ring += 4
+    max_half = 16.0
+    for group in groups or []:
+        if group.get("is_ref"):
+            continue
+        items = group.get("items") or []
+        if not items:
+            continue
+        br = QGraphicsTextItem.boundingRect(items[0])
+        max_half = max(max_half, br.width() / 2.0)
+    half_w = min(center.x() - scene_rect.left(), scene_rect.right() - center.x())
+    cap = half_w - max_half - 4
+    if cap > chrome_radius + 20:
+        ring = min(ring, cap)
+    return ring
 
 
 def _place_note_outside(item, group, center, chrome_radius, chrome_items,
-                        text_rects, node_items, reserved_rects, scene_rect):
+                        text_rects, node_items, reserved_rects, scene_rect,
+                        ring_r=None):
     angle = group["angle"]
     ux, uy = math.cos(angle), math.sin(angle)
     px, py = -uy, ux
-    start_r = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
-    start_r += 4 + item.document().size().height() / 2
+    slot_outer = _interval_outer_radius(center, angle, chrome_radius, chrome_items)
+    if ring_r is None:
+        ring_r = slot_outer + 4
+    # Inner edge of the name sits just outside the shared ring (and this slot).
+    half_h = item.document().size().height() / 2.0
+    base_r = max(ring_r, slot_outer + 4) + half_h
+    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 40, -40, 50, -50, 60, -60)
     candidates = []
-    # Stay on or just beside this slot's radial, just past the interval name.
-    # A little inward is allowed only so a wide label can stay inside the
-    # scene at the left/right slots; never walk off to a far-off gap.
-    for dr in range(-30, int(_NOTE_MAX_EXTRA_R) + 1, 2):
-        for tang in (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 36, -36, 40, -40):
+    # Stay on the ring. Step inward only so a wide label can clear the
+    # scene edge; never walk out into the table or the bottom margin.
+    for dr in range(0, -40, -2):
+        for tang in tangs:
             if abs(tang) > _NOTE_MAX_TANG:
                 continue
-            radius = start_r + dr
+            radius = base_r + dr
             if radius < chrome_radius + 8:
                 continue
             cx = center.x() + ux * radius + px * tang
             cy = center.y() + uy * radius + py * tang
-            # Prefer on-radial just past the interval; inward only when needed.
-            cost = (0 if dr >= 0 else 3 * abs(dr)) + (2 * dr if dr > 0 else 0) + abs(tang)
-            candidates.append((cost, cx, cy, dr, tang))
+            cost = 4 * abs(dr) + abs(tang)
+            candidates.append((cost, cx, cy))
     candidates.sort()
-    for _, cx, cy, _dr, _tang in candidates:
+    for _, cx, cy in candidates:
         item.setCenterPos(QPointF(cx, cy))
         if _fits(item, text_rects, node_items, [], reserved_rects, scene_rect):
             text_rects.append(text_scene_rect(item, pad=2))
             return
-    # Last resort: the closest capped candidate that stays in the scene.
-    fallback = None
-    for cost, cx, cy, _dr, _tang in candidates:
+    # Last resort still respects the table, interval text, and the scene.
+    # Never pick a reserved (table/corner) hit if a clear-of-table option exists.
+    best = None
+    for cost, cx, cy in candidates:
         item.setCenterPos(QPointF(cx, cy))
         rect = text_scene_rect(item, pad=2)
-        if scene_rect.contains(rect):
-            fallback = (cx, cy)
-            break
-    if fallback is not None:
-        item.setCenterPos(QPointF(fallback[0], fallback[1]))
+        if not scene_rect.contains(rect):
+            continue
+        reserved_hit = any(rect.intersects(r) for r in reserved_rects)
+        text_hit = any(rect.intersects(r) for r in text_rects)
+        score = cost + (10000 if reserved_hit else 0) + (1000 if text_hit else 0)
+        if best is None or score < best[0]:
+            best = (score, cx, cy)
+    if best is not None and best[0] < 10000:
+        item.setCenterPos(QPointF(best[1], best[2]))
     else:
-        # Pull inward along the radial until the label is inside the scene.
-        radius = start_r
+        radius = base_r
         placed = False
         while radius >= chrome_radius + 8:
             item.setCenterPos(QPointF(center.x() + ux * radius, center.y() + uy * radius))
-            if scene_rect.contains(text_scene_rect(item, pad=2)):
+            rect = text_scene_rect(item, pad=2)
+            if scene_rect.contains(rect) and not any(rect.intersects(r) for r in reserved_rects):
                 placed = True
                 break
             radius -= 4
         if not placed:
-            item.setCenterPos(QPointF(center.x() + ux * start_r, center.y() + uy * start_r))
+            item.setCenterPos(QPointF(center.x() + ux * base_r, center.y() + uy * base_r))
     text_rects.append(text_scene_rect(item, pad=2))
 
 
-def _place_chord(item, group, text_rects, node_items, line_items, reserved_rects, scene_rect):
+def _place_chord(item, group, text_rects, node_items, line_items, reserved_rects,
+                 scene_rect, ref_rs=None):
     vtx = group["vtx"]
     angle = group["angle"]
     rs = group["rs"]
+    center = group["center"]
     ux, uy = math.cos(angle), math.sin(angle)
     px, py = -uy, ux
     node_clear = 14
-    max_in = max(24, int(rs * 0.72))
+    is_ref = bool(group.get("is_ref"))
+    # 0.72*rs walked primary labels into the ref polygon and ref labels
+    # into the middle of the disk. Keep each cluster near its own node.
+    max_in = 72
+    min_r = 0.0
+    max_r = rs - 6
+    if is_ref:
+        min_r = max(rs * 0.45, rs - node_clear - max_in)
+        max_r = rs - 6
+    elif ref_rs:
+        min_r = ref_rs + 8
+        max_in = min(max_in, max(24, int(rs - node_clear - min_r)))
+    tangs = (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 42, -42, 54, -54, 66, -66, 78, -78)
     candidates = []
-    for inward in range(0, max_in, 4):
-        for tang in (0, 6, -6, 12, -12, 18, -18, 24, -24, 32, -32, 42, -42):
+    for inward in range(0, max(4, max_in + 4), 4):
+        for tang in tangs:
             cx = vtx.x() - ux * (node_clear + inward) + px * tang
             cy = vtx.y() - uy * (node_clear + inward) + py * tang
+            r = math.hypot(cx - center.x(), cy - center.y())
+            if r < min_r or r > max_r:
+                continue
             cost = inward * inward + 1.4 * tang * tang
             candidates.append((cost, cx, cy))
     candidates.sort()
@@ -336,10 +393,28 @@ def _place_chord(item, group, text_rects, node_items, line_items, reserved_rects
         if _fits(item, text_rects, node_items, line_items, reserved_rects, scene_rect):
             text_rects.append(text_scene_rect(item, pad=2))
             return _maybe_leader(item, group)
-    item.setCenterPos(QPointF(
-        vtx.x() - ux * (node_clear + 20),
-        vtx.y() - uy * (node_clear + 20),
-    ))
+    # Last resort: stay in the scale's band and pick the least overlap,
+    # never the old node_clear+20 dump that could land on a sibling label.
+    best = None
+    for cost, cx, cy in candidates:
+        item.setCenterPos(QPointF(cx, cy))
+        rect = text_scene_rect(item, pad=2)
+        if not scene_rect.contains(rect):
+            continue
+        reserved_hit = any(rect.intersects(r) for r in reserved_rects)
+        overlap = 0.0
+        for other in text_rects:
+            if rect.intersects(other):
+                inter = rect.intersected(other)
+                overlap += inter.width() * inter.height()
+        score = overlap * 100.0 + cost + (100000 if reserved_hit else 0)
+        if best is None or score < best[0]:
+            best = (score, cx, cy)
+    if best is not None:
+        item.setCenterPos(QPointF(best[1], best[2]))
+    else:
+        target = min(max_r, max(min_r, rs - node_clear - 20))
+        item.setCenterPos(QPointF(center.x() + ux * target, center.y() + uy * target))
     text_rects.append(text_scene_rect(item, pad=2))
     return _maybe_leader(item, group)
 
@@ -445,6 +520,17 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
             continue
         text_rects.append(text_scene_rect(item, pad=2))
 
+    ref_rs = None
+    if ref is not None:
+        for group in getattr(ref, "labelGroups", []) or []:
+            if group.get("rs"):
+                ref_rs = group["rs"]
+                break
+        if ref_rs is None:
+            ref_rs = 200.0
+
+    ring_r = _note_ring_radius(center, chrome_radius, chrome_items, groups, scene_rect)
+
     for group in groups:
         items = group.get("items") or []
         if group.get("is_ref") or not items:
@@ -452,14 +538,19 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         _place_note_outside(
             items[0], group, center, chrome_radius, chrome_items,
             text_rects, node_items, reserved, scene_rect,
+            ring_r=ring_r,
         )
 
     for group in groups:
-        for item in (group.get("items") or [])[1:]:
-            if not _visible(item):
-                continue
+        chords = [it for it in (group.get("items") or [])[1:] if _visible(it)]
+        # Place wide labels first so a compact cluster can form around them.
+        chords.sort(key=lambda it: -QGraphicsTextItem.boundingRect(it).width())
+        for item in chords:
             refresh_text_item(item)
-            _place_chord(item, group, text_rects, node_items, line_items, reserved, scene_rect)
+            _place_chord(
+                item, group, text_rects, node_items, line_items, reserved,
+                scene_rect, ref_rs=ref_rs,
+            )
 
 
 def _text_box(text, font, wrap_width=None):
@@ -538,7 +629,8 @@ def _try_family_mode_table(scene, rows, size):
     items = []
     family_gi = None
     mode_gi = None
-    y_top = _TABLE_TOP
+    # Sit the table at the visual top of the scene (scene +y is up).
+    y_top = scene.sceneRect().bottom() - _TABLE_TOP_MARGIN
     underline_y = None
     for i, (left_text, right_text, color, is_header) in enumerate(rows):
         font = fonts[i]
@@ -621,9 +713,9 @@ class GraphicsTextItem(QGraphicsTextItem):
         self._polycont = None
         self.width = self.document().idealWidth()
         self.height = self.document().size().height()
+        # Use the real glyph box. A shrunk rect is also the paint clip, so
+        # cutting 7 px and shifting y clipped the tops of Family/Mode and notes.
         self.rect = super().boundingRect()
-        self.rect.setHeight(self.rect.height() - 7)
-        self.rect.setY(7.5)
         self.rectItem = None
         self._ring = None
         self._col = None
@@ -694,8 +786,6 @@ class GraphicsTextItem(QGraphicsTextItem):
         self.width = self.document().idealWidth()
         self.height = self.document().size().height()
         self.rect = QGraphicsTextItem.boundingRect(self)
-        self.rect.setHeight(self.rect.height() - 7)
-        self.rect.setY(7.5)
         self.debugBoundingRect()
 
     # def pos(self):

@@ -16,7 +16,7 @@ from enum import Enum
 from math import sin, cos, pi
 from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
+from PyQt6.QtCore import QSize, Qt, QPoint, QPointF, QRectF, QSettings, QRegularExpression, QUrl, QTimer, QMarginsF, QStandardPaths
 from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPainter, QRegularExpressionValidator, QTransform, QPixmap
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtWidgets import QApplication, QMainWindow, QGraphicsScene, QGraphicsView, QMessageBox, \
@@ -937,9 +937,14 @@ class MainWindow(QMainWindow):
         self.modeGI = None
         self.titleItems = []
 
-        # set the graphics scene size and the app window size
-        self.scene = QGraphicsScene(-420, -490, 840, 980)
+        # Scene is US Letter portrait (8.5 x 11) in aspect: 840 x 1087.
+        # File > Print already renders this scene into the printer page
+        # with KeepAspectRatio, so Letter paper shows the full graphic.
+        self.scene = QGraphicsScene(-420, -543, 840, 1087)
         self.view = QGraphicsView(self.scene)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.fixyxfm = QTransform()
         self.fixyxfm.scale(1, -1)
@@ -1673,6 +1678,32 @@ class MainWindow(QMainWindow):
                                 angOffset, pen, self.chordNameLevel,
                                 self.chorder, alignNote=self.primaryScale.key)
 
+    def fitViewToScene(self):
+        """Scale the y-flipped view so the whole Letter scene is visible."""
+        view = self.view
+        sr = self.scene.sceneRect()
+        vp = view.viewport().rect()
+        if vp.width() < 2 or vp.height() < 2 or sr.width() <= 0 or sr.height() <= 0:
+            return
+        margin = 2
+        scale = min((vp.width() - 2 * margin) / sr.width(),
+                    (vp.height() - 2 * margin) / sr.height())
+        if scale <= 0:
+            return
+        xfm = QTransform()
+        xfm.translate(vp.width() / 2, vp.height() / 2)
+        xfm.scale(scale, -scale)
+        xfm.translate(-sr.center().x(), -sr.center().y())
+        view.setTransform(xfm)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.fitViewToScene()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fitViewToScene()
+
     def print(self):
         printer = QPrinter()
         dialog = QPrintDialog(printer, self)
@@ -1684,32 +1715,30 @@ class MainWindow(QMainWindow):
             printer.setPageLayout(layout)
 
             painter = QPainter(printer)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-            page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
+            page = printer.pageRect(QPrinter.Unit.DevicePixel)
             scene_rect = self.scene.sceneRect()
-
-            # Calculate the centered position
-            centered_x = page_rect.left() + (page_rect.width() - scene_rect.width()) / 2
-            centered_y = page_rect.top() + (page_rect.height() - scene_rect.height()) / 2
-
-            pxfm = QTransform()
-            pxfm.scale(1, -1)
-            pxfm.translate(centered_x, -(centered_y + (scene_rect.height())))
-            painter.setTransform(pxfm)
-
-            # paperRect is the physical sheet, pageRect is the printable zone
-            # Use pageRect to ensure we stay within hardware limitations
-            target_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
-
-            # Render the scene
-            # We pass target_rect as the second argument (the target)
+            # Fit the Letter-aspect scene into the printable area. Scene +y
+            # is visually up, so flip like the view. A 1:1 painter transform
+            # plus render-to-pageRect used to map the graphic into a corner.
+            sx = page.width() / scene_rect.width()
+            sy = page.height() / scene_rect.height()
+            scale = min(sx, sy)
+            tw = scene_rect.width() * scale
+            th = scene_rect.height() * scale
+            x = page.left() + (page.width() - tw) / 2.0
+            y = page.top() + (page.height() - th) / 2.0
+            page_bottom = page.top() + page.height()
+            painter.translate(0, page_bottom)
+            painter.scale(1, -1)
+            flipped = QRectF(x, page_bottom - (y + th), tw, th)
             self.scene.render(
                 painter,
-                target_rect,
-                self.scene.sceneRect(),
-                Qt.AspectRatioMode.KeepAspectRatio
+                flipped,
+                scene_rect,
+                Qt.AspectRatioMode.KeepAspectRatio,
             )
-
             painter.end()
 
     def image(self):
