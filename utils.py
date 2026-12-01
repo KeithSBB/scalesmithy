@@ -414,8 +414,65 @@ def _place_interval_on_radial(
     return text_scene_rect(item, pad=2)
 
 
+def _chromatic_note_name(scale, slot):
+    """Note spelling at a chromatic slot, using this scale's key."""
+    if scale is None or slot is None:
+        return None
+    key = getattr(scale, "key", None)
+    all_keys = getattr(type(scale), "allKeys", None)
+    canonical = getattr(type(scale), "canonicalKey", None)
+    if not key or key in ("none", "None") or not all_keys or canonical is None:
+        return None
+    chrom = list(all_keys[1:])
+    if not chrom:
+        return None
+    try:
+        offset = chrom.index(canonical(key))
+    except (ValueError, TypeError):
+        return None
+    return chrom[(int(slot) + offset) % len(chrom)]
+
+
+def _note_groups_for_layout(primary, primary_groups, ref_groups):
+    """Show one blue note per slot in the primary or the ref (the union).
+
+    Primary notes are kept. A ref note is shown only when that slot
+    is not already in the primary. Spelling comes from the primary
+    key, since the two scales are aligned by design.
+    """
+    used = set()
+    note_groups = []
+    for group in primary_groups:
+        items = group.get("items") or []
+        if not items or not _item_alive(items[0]):
+            continue
+        note = items[0]
+        note.setVisible(True)
+        style_note_label(note)
+        used.add(group.get("slot"))
+        note_groups.append(group)
+    for group in ref_groups:
+        items = group.get("items") or []
+        if not items or not _item_alive(items[0]):
+            continue
+        note = items[0]
+        slot = group.get("slot")
+        if slot in used:
+            note.setVisible(False)
+            continue
+        name = _chromatic_note_name(primary, slot)
+        if name:
+            note.setHtml(f"<p>{name} </p>")
+            refresh_text_item(note)
+        note.setVisible(True)
+        style_note_label(note)
+        used.add(slot)
+        note_groups.append(group)
+    return note_groups
+
+
 def _place_notes_and_intervals(
-        primary_groups, interval_items, center, chrome_radius,
+        note_groups, interval_items, center, chrome_radius,
         node_items, reserved_rects, scene_rect):
     """Pair each note with its slot's interval and place them symmetrically."""
     placed = []
@@ -430,7 +487,7 @@ def _place_notes_and_intervals(
             by_slot[idx] = item
     pairs = []
     unpaired_notes = []
-    for group in primary_groups:
+    for group in note_groups:
         items = group.get("items") or []
         if not items or not _visible(items[0]):
             continue
@@ -1078,11 +1135,14 @@ _layout_runs = 0
 
 def _layout_snapshot(primary_groups, ref_groups, interval_items):
     snap = {"notes": [], "chords": [], "intervals": []}
+    for is_ref, groups in ((False, primary_groups), (True, ref_groups)):
+        for i, group in enumerate(groups):
+            items = group.get("items") or []
+            if items and _visible(items[0]):
+                c = items[0].centerPos()
+                snap["notes"].append((is_ref, i, items[0].toPlainText(), c.x(), c.y()))
     for i, group in enumerate(primary_groups):
         items = group.get("items") or []
-        if items and _visible(items[0]):
-            c = items[0].centerPos()
-            snap["notes"].append((i, items[0].toPlainText(), c.x(), c.y()))
         for item in items[1:]:
             if not _visible(item):
                 continue
@@ -1114,13 +1174,14 @@ def _apply_layout_snapshot(snap, primary_groups, ref_groups, interval_items):
     def _apply_notes():
         expected = list(snap.get("notes") or [])
         got = []
-        for i, group in enumerate(primary_groups):
-            items = group.get("items") or []
-            if items and _visible(items[0]):
-                got.append((i, items[0].toPlainText(), items[0]))
-        if [(i, txt) for i, txt, _it in got] != [(i, txt) for i, txt, _x, _y in expected]:
+        for is_ref, groups in ((False, primary_groups), (True, ref_groups)):
+            for i, group in enumerate(groups):
+                items = group.get("items") or []
+                if items and _visible(items[0]):
+                    got.append((is_ref, i, items[0].toPlainText(), items[0]))
+        if [(r, i, txt) for r, i, txt, _it in got] != [(r, i, txt) for r, i, txt, _x, _y in expected]:
             return False
-        for (_i, _txt, item), (_i2, _t2, x, y) in zip(got, expected):
+        for (_r, _i, _txt, item), (_r2, _i2, _t2, x, y) in zip(got, expected):
             item.setCenterPos(QPointF(x, y))
         return True
 
@@ -1187,13 +1248,14 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
                         title_items=None, extra_items=None, center=None,
                         chrome_radius=300, cache=None, cache_key=None,
                         cache_order=None):
-    """Place primary note names outside the circle and pack chord labels.
+    """Place note names outside the circle and pack chord labels.
 
-    Notes are one per slot, from the primary scale, in bold blue.
-    Each note and its interval sit equally far from the node, on
-    opposite sides of the radial. Chord labels are packed into a
-    compact block inside each node's region polygon and placed by
-    simulated annealing, as close to the scale vertex as possible.
+    Notes are one per slot, in bold blue, for every degree in the
+    primary or the reference scale (the union). Each note and its
+    interval sit equally far from the node, on opposite sides of
+    the radial. Chord labels are packed into a compact block inside
+    each node's region polygon and placed by simulated annealing,
+    as close to the scale vertex as possible.
     """
     _clear_leaders(primary)
     _clear_leaders(ref)
@@ -1214,14 +1276,8 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
         group["items"] = items
         for item in items:
             item.setZValue(10)
-        if not items:
-            continue
-        note = items[0]
-        if group.get("is_ref"):
-            note.setVisible(False)
-        else:
-            note.setVisible(True)
-            style_note_label(note)
+
+    note_groups = _note_groups_for_layout(primary, primary_groups, ref_groups)
 
     global _layout_runs
     _layout_runs += 1
@@ -1288,7 +1344,7 @@ def layout_scale_labels(scene, primary, ref=None, chrome_items=None,
             continue
 
     outer_rects, _failed_pairs = _place_notes_and_intervals(
-        primary_groups, interval_items, center, chrome_radius,
+        note_groups, interval_items, center, chrome_radius,
         node_items, reserved, scene_rect,
     )
     obstacle_rects.extend(outer_rects)

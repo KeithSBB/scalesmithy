@@ -10,7 +10,7 @@ from shapely.geometry import Point, box as shp_box
 
 from utils import (
     NOTE_NAME_COLOR, text_scene_rect,
-    _as_xy, _label_region_for_group, _scale_polygon,
+    _as_xy, _interval_slot_index, _label_region_for_group, _scale_polygon,
 )
 
 
@@ -208,39 +208,49 @@ def test_eight_step_ref_labels_stay_inside(window):
     assert hits == [], f"notes overlap intervals: {hits}"
 
 
+def _outer_node(window, group, radius=300.0):
+    """The chromatic-circle node for this slot (not a ref vertex at r=200)."""
+    center = window.scaleCenterPt
+    angle = group["angle"]
+    return (
+        center.x() + radius * math.cos(angle),
+        center.y() + radius * math.sin(angle),
+    )
+
+
+def _iter_visible_note_groups(window):
+    groups = list(getattr(window.primaryScale, "labelGroups", []) or [])
+    ref = getattr(window, "refScale", None)
+    if ref is not None:
+        groups.extend(getattr(ref, "labelGroups", []) or [])
+    for group in groups:
+        items = group.get("items") or []
+        if items and items[0].isVisible():
+            yield group, items[0]
+
+
 def _paired_note_interval_distances(window):
     """Node-center to box-center distances for each note / interval pair."""
-    center = window.scaleCenterPt
     intervals = [
         it for it in getattr(window, "chromeCircleGraphics", []) or []
         if isinstance(it, QGraphicsTextItem) and it.isVisible()
     ]
+    by_slot = {}
+    for item in intervals:
+        idx = _interval_slot_index(item)
+        if idx is not None and idx not in by_slot:
+            by_slot[idx] = item
     rows = []
-    for group in getattr(window.primaryScale, "labelGroups", []) or []:
-        items = group.get("items") or []
-        if not items or not items[0].isVisible():
-            continue
-        note = items[0]
-        vtx = group["vtx"]
+    for group, note in _iter_visible_note_groups(window):
         slot = group.get("slot")
-        iv = None
-        for item in intervals:
-            text = item.toPlainText().replace("\n", " ").strip()
-            # Chromatic slot 0 is Root, 1 is min 2nd, ... 11 is Maj 7th.
-            names = (
-                "Root", "min 2nd", "Maj 2nd", "min 3rd", "Maj 3rd",
-                "Perfect 4th", "Tritone", "Perfect 5th",
-                "Min 6th", "Maj 6th", "min 7th", "Maj 7th",
-            )
-            if slot is not None and slot < len(names) and text == names[slot]:
-                iv = item
-                break
+        iv = by_slot.get(slot)
         if iv is None:
             continue
+        nx, ny = _outer_node(window, group)
         nc = note.centerPos() if hasattr(note, "centerPos") else text_scene_rect(note, pad=0).center()
         ic = iv.centerPos() if hasattr(iv, "centerPos") else text_scene_rect(iv, pad=0).center()
-        d_note = math.hypot(nc.x() - vtx.x(), nc.y() - vtx.y())
-        d_int = math.hypot(ic.x() - vtx.x(), ic.y() - vtx.y())
+        d_note = math.hypot(nc.x() - nx, nc.y() - ny)
+        d_int = math.hypot(ic.x() - nx, ic.y() - ny)
         rows.append((
             note.toPlainText().replace("\n", " ").strip(),
             iv.toPlainText().replace("\n", " ").strip(),
@@ -254,6 +264,67 @@ def test_note_and_interval_equidistant_from_node(window):
     _setup_eight_step_with_dh_ref(window, stradella=True)
     rows = _paired_note_interval_distances(window)
     assert rows
+    unequal = [
+        (name, iname, d_note, d_int)
+        for name, iname, d_note, d_int in rows
+        if abs(d_note - d_int) > 1.0
+    ]
+    assert unequal == [], f"unequal node distances: {unequal}"
+
+
+def _setup_harmonic_major_phrygain_dorian(window, stradella=True):
+    """Keith's t46u case: Harmonic Major Phrygain b4 + Diatonic Dorian, key A."""
+    window.showStradella = stradella
+    if window.refScale:
+        window.refScale.deleteGraphicItems()
+        window.refScale = None
+    pri = "Harmonic Major"
+    window.primaryScale.deleteGraphicItems()
+    window.primaryScale = Scale(pri, window.scales[pri], window.scene)
+    window.primaryScale.mode = "Phrygain b4"
+    window.primaryScale.key = "A"
+    window.chordNameLevel = ChordLevel.ADV_ACCORD
+    window.chorder.level = ChordLevel.ADV_ACCORD
+    window.drawChromCircle(centerPt=window.scaleCenterPt)
+    window.refScale = Scale("Diatonic", window.scales["Diatonic"], window.scene)
+    window.refScale.mode = "Dorian"
+    window.refScale.key = "A"
+    window.drawScale()
+    window.drawTitle()
+
+
+def test_unique_ref_notes_are_shown_in_blue(window):
+    """Unique ref slots get a blue note, same rule as primary notes."""
+    _setup_harmonic_major_phrygain_dorian(window, stradella=True)
+    assert _overlaps(window) == 0
+
+    pri_slots = {g.get("slot") for g in (window.primaryScale.labelGroups or [])}
+    ref_slots = {g.get("slot") for g in (window.refScale.labelGroups or [])}
+    union = pri_slots | ref_slots
+    unique = ref_slots - pri_slots
+    assert unique, "this case should have ref-only slots"
+
+    visible_slots = {g.get("slot") for g, note in _iter_visible_note_groups(window) if _is_note(note)}
+    assert visible_slots == union, f"visible note slots {visible_slots} != union {union}"
+
+    # Unique ref notes use primary-key spelling and stay on the note ring.
+    center = window.scaleCenterPt
+    scene_rect = window.scene.sceneRect()
+    unique_names = []
+    for group, note in _iter_visible_note_groups(window):
+        if group.get("slot") not in unique:
+            continue
+        assert _is_note(note)
+        unique_names.append(note.toPlainText().replace("\n", " ").strip())
+        rect = text_scene_rect(note, pad=0)
+        assert scene_rect.contains(rect)
+        c = note.centerPos() if hasattr(note, "centerPos") else rect.center()
+        r = math.hypot(c.x() - center.x(), c.y() - center.y())
+        assert 300 + 8 <= r <= 300 + 120, f"{unique_names[-1]!r} r={r:.1f}"
+    assert unique_names
+
+    rows = _paired_note_interval_distances(window)
+    assert len(rows) >= len(union)
     unequal = [
         (name, iname, d_note, d_int)
         for name, iname, d_note, d_int in rows
