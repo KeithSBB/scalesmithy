@@ -574,12 +574,12 @@ class Chorder():
                            (3, 7): {'min': ['R, min']},
                            (3, 6): {'dim': ['R, dim']}}
 
-        advChordTypes  = {(4, 8): {'aug': ['R-4, sev']}, (2, 7): {'7sus2': ['R, min+1']}}
+        advChordTypes  = {(4, 8): {'aug': ['R-4, sev+4']}, (2, 7): {'7sus2': ['R, min+1']}}
 
         nydanaIntervals = {(0, 4, 7): {'maj': ['R, maj']},
                            (0, 3, 7): {'min': ['R, min']},
                            (0, 4, 7, 10): {'7': ['R, sev']},
-                           (4, 8): {'aug': ['R-4, sev']},
+                           (4, 8): {'aug': ['R-4, sev+4']},
                            (0, 3, 6): {'dim': ['R, dim', 'R, dim-3', 'R_, dim+1'], 'm(-5)': ['R, dim-3', 'R_, dim+1']},
                            (0, 2, 7, 10): {'7sus2': ['R, min+1'], '9(≠3)': ['R, min+1']},
                            (0, 3, 6, 9): {'dim7': ['R, dim-3, dim', 'R_, dim-2, (dim+1)', 'R_, dim-2, (dim-5)']},

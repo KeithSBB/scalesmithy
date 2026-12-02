@@ -34,3 +34,15 @@ def test_g7_m9():
     assert resolve_nydana_tooltip(
         ['R, maj, dim-2', 'R, sev, dim-2'], 'G'
     ) == 'G bass + G maj + F dim\nG bass + G sev + F dim'
+
+
+def test_c_aug():
+    assert resolve_nydana_tooltip('R-4, sev+4', 'C') == 'Ab bass + C sev'
+
+
+def test_e_aug():
+    assert resolve_nydana_tooltip('R-4, sev+4', 'E') == 'C bass + E sev'
+
+
+def test_aug_without_key():
+    assert resolve_nydana_tooltip('R-4, sev+4', 'I') == 'R-4, sev+4'
