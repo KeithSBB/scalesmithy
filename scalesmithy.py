@@ -88,10 +88,11 @@ def user_scales_dir():
 
 
 class RootPosition(Enum):
+    # Degrees in the y-up scene: 0 is 3 o'clock, 90 is 12, 180 is 9, -90 is 6.
     R9 = 180
-    R12 = -90
+    R12 = 90
     R3 = 0
-    R6 = 90
+    R6 = -90
 
 
 class ScaleSelectDlg(QDialog):
