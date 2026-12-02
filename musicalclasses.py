@@ -391,6 +391,125 @@ class Scale:
         return alerts
 
 
+# Pitch-class letter positions, and the letter distance used for each
+# upward semitone interval. The tritone is spelled as a diminished fifth
+# (C+6 = Gb), matching the Nydana inversion names.
+_LETTER_PC = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
+_LETTERS = 'CDEFGAB'
+_LETTER_STEPS = (0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6)
+_FIFTHS_FROM_C = {
+    'Fb': -8, 'Cb': -7, 'Gb': -6, 'Db': -5, 'Ab': -4, 'Eb': -3, 'Bb': -2,
+    'F': -1, 'C': 0, 'G': 1, 'D': 2, 'A': 3, 'E': 4, 'B': 5,
+    'F#': 6, 'C#': 7, 'G#': 8, 'D#': 9, 'A#': 10, 'E#': 11, 'B#': 12,
+}
+_BASS_TOKEN = re.compile(r'^(R_?)([+-]\d+)?$')
+_CHORD_TOKEN = re.compile(r'^(maj|min|sev|dim)([+-]\d+)?$')
+
+
+def _plain_note_name(name):
+    """Strip Scale.allKeys HTML so C<sup>#</sup>/D<sup>♭</sup> becomes C#/Db."""
+    if not isinstance(name, str):
+        return ''
+    text = name.replace(sharp, '#').replace(flat, 'b')
+    return re.sub(r'<[^>]+>', '', text).strip()
+
+
+def _parse_single(plain):
+    match = re.fullmatch(r'([A-G])(#{1,2}|b{1,2})?', plain)
+    if not match:
+        return None
+    marks = match.group(2) or ''
+    acc = marks.count('#') - marks.count('b')
+    return match.group(1), acc
+
+
+def _parse_pitch(name):
+    """Return (letter, accidental) for a note name, or None if it is not a pitch."""
+    plain = _plain_note_name(name)
+    if '/' in plain:
+        left, right = (part.strip() for part in plain.split('/', 1))
+        left_d = abs(_FIFTHS_FROM_C.get(left, 99))
+        right_d = abs(_FIFTHS_FROM_C.get(right, 99))
+        chosen = left if left_d <= right_d else right
+        return _parse_single(chosen)
+    return _parse_single(plain)
+
+
+def _format_pitch(letter, acc):
+    name = letter + ('#' * acc if acc > 0 else 'b' * (-acc) if acc < 0 else '')
+    # Collapse double accidentals and E#/B#/Fb/Cb to a simple 12-note name.
+    if abs(acc) >= 2 or name in ('E#', 'B#', 'Fb', 'Cb'):
+        preferred = ('C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B')
+        return preferred[(_LETTER_PC[letter] + acc) % 12]
+    return name
+
+
+def _spell_from(letter, acc, semitones):
+    """Spell letter/acc plus a semitone offset, using ordinary interval letters."""
+    steps = semitones % 12
+    target_letter = _LETTERS[(_LETTERS.index(letter) + _LETTER_STEPS[steps]) % 7]
+    target_pc = (_LETTER_PC[letter] + acc + semitones) % 12
+    target_acc = target_pc - _LETTER_PC[target_letter]
+    if target_acc > 6:
+        target_acc -= 12
+    elif target_acc < -6:
+        target_acc += 12
+    return _format_pitch(target_letter, target_acc)
+
+
+def resolve_nydana_tooltip(recipes, root_name):
+    """Turn Nydana recipes such as 'R_, min-4' into button names for root_name.
+
+    Offsets are in fifths from the pressed bass column; after R_ they count
+    from the counterbass column (the sounding note minus 4 semitones).
+    + is sharpward, - is flatward. Optional buttons stay in parentheses.
+    """
+    if isinstance(recipes, str):
+        recipes = [recipes]
+    parsed = _parse_pitch(root_name)
+    if parsed is None:
+        return '\n'.join(recipes)
+    return '\n'.join(_resolve_nydana_recipe(recipe, root_name, parsed)
+                     for recipe in recipes)
+
+
+def _resolve_nydana_recipe(recipe, root_name, parsed_root):
+    root_letter, root_acc = parsed_root
+    root_label = _plain_note_name(root_name)
+    origin_letter, origin_acc = parsed_root
+    parts = []
+    for raw in recipe.split(','):
+        token = raw.strip()
+        if not token:
+            continue
+        optional = token.startswith('(') and token.endswith(')')
+        inner = token[1:-1].strip() if optional else token
+        bass = _BASS_TOKEN.fullmatch(inner)
+        chord = _CHORD_TOKEN.fullmatch(inner)
+        if bass:
+            is_counter = bass.group(1) == 'R_'
+            shift = int(bass.group(2) or 0)
+            sounding = root_label if shift == 0 else _spell_from(root_letter, root_acc, shift)
+            label = f'{sounding} {"counterbass" if is_counter else "bass"}'
+            if is_counter:
+                column = _spell_from(root_letter, root_acc, shift - 4)
+                origin_letter, origin_acc = _parse_single(column)
+            elif shift == 0:
+                origin_letter, origin_acc = parsed_root
+            else:
+                origin_letter, origin_acc = _parse_single(sounding)
+        elif chord:
+            steps = int(chord.group(2) or 0)
+            column = _spell_from(origin_letter, origin_acc, steps * 7)
+            label = f'{column} {chord.group(1)}'
+        else:
+            label = inner
+        if optional:
+            label = f'({label})'
+        parts.append(label)
+    return ' + '.join(parts)
+
+
 class Chorder():
     def __init__(self, scene, chordSymbology, level=ChordLevel.OFF):
         self.scene = scene
@@ -569,7 +688,7 @@ class Chorder():
                         fullChdNam = self.chordformater(chdName)
                         htxt = chordTypes[achdtypints][chdName]
                         chordNames.append(fullChdNam)
-                        hoverText.append('\n'.join(htxt))
+                        hoverText.append(resolve_nydana_tooltip(htxt, noteName))
                     #
                     # if len(cName) == 0:
                     #     chordNames.append(fullChdNam)
