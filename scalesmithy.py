@@ -48,6 +48,7 @@ logger = setup_logger(
 
 from musicalclasses import Scale, Chorder, StradellaBass, ChordLevel, ChordSymbol, MidiPattern
 from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem, layout_scale_labels, draw_family_mode_table
+from chordindicator import ChordIndicatorOverlay
 
 
 def _in_site_packages(path):
@@ -567,6 +568,10 @@ class PrefEditorDlg(QDialog):
         self.showBassChkBox.setChecked(parent.showStradella)
         layout.addWidget(self.showBassChkBox)
 
+        self.showIndicatorChkBox = QCheckBox("Show chord quality indicator", self)
+        self.showIndicatorChkBox.setChecked(bool(getattr(parent, "showChordIndicator", False)))
+        layout.addWidget(self.showIndicatorChkBox)
+
         self.setLayout(layout)
         self.setWindowTitle("Preferences")
 
@@ -963,6 +968,7 @@ class MainWindow(QMainWindow):
 
         self.drawCorners()
 
+        self.chordIndicator = ChordIndicatorOverlay(self)
         self.chorder = Chorder(self.scene, self.chordSymbology, self.chordNameLevel)
 
         if len(self.scales) == 0:
@@ -1144,6 +1150,7 @@ class MainWindow(QMainWindow):
         self.settings.beginGroup("chords")
         self.settings.setValue("chordNameLevel", int(self.chorder.level.value))
         self.settings.setValue("chordsymbology", int(self.chorder.symbology.value))
+        self.settings.setValue("showChordIndicator", bool(self.showChordIndicator))
         self.settings.endGroup()
         self.settings.beginGroup("scale")
         self.settings.setValue("CurrentScale", self.primaryScale.name)
@@ -1206,6 +1213,8 @@ class MainWindow(QMainWindow):
         self.chordSymbology = _as_enum(
             _qsetting(self.settings, "chordsymbology", ChordSymbol.RAW.value),
             ChordSymbol, ChordSymbol.RAW)
+        show_ind = _qsetting(self.settings, "showChordIndicator", "false")
+        self.showChordIndicator = show_ind is True or show_ind == "true"
         self.settings.endGroup()
         self.settings.beginGroup("scale")
         primaryScaleName = _qsetting(self.settings, "CurrentScale", "Diatonic")
@@ -1420,6 +1429,7 @@ class MainWindow(QMainWindow):
             self.rootPos = dlg.rootPos
             self.angOffset = float(self.rootPos.value)
             self.showStradella = dlg.showBassChkBox.isChecked()
+            self.showChordIndicator = dlg.showIndicatorChkBox.isChecked()
             self.stradella.draw_Stradella( self.primaryScale.noteSemitonePositions, self.showStradella)
             self.drawTitle()
             self.drawChromCircle(centerPt=self.scaleCenterPt)
@@ -1651,6 +1661,8 @@ class MainWindow(QMainWindow):
 
 
     def drawScale(self):
+        if getattr(self, "chordIndicator", None) is not None:
+            self.chordIndicator.clear_selection()
         rmax = 300
         pen = self.pen.black
         self.primaryScale.drawScale(self.scaleCenterPt,
@@ -1699,6 +1711,9 @@ class MainWindow(QMainWindow):
 
     def _run_label_layout(self):
         self._layout_pending = False
+        indicator = getattr(self, "chordIndicator", None)
+        if indicator is not None:
+            indicator.clear()
         extras = []
         if getattr(self, "chorder", None) is not None:
             extras.extend(self.chorder.graphicItems)
@@ -1716,6 +1731,8 @@ class MainWindow(QMainWindow):
             cache_key=self._label_cache_key(),
             cache_order=self._label_layout_cache_order,
         )
+        if indicator is not None:
+            indicator.refresh()
 
     def drawRefScale(self):
         # check that a key is selected

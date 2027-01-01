@@ -3,7 +3,7 @@ from setuptools import setup
 setup(
     name='scalesmithy',
     version='3.0.0',
-    py_modules=['musicalclasses', 'utils', 'scalesmithy', 'logutils'],
+    py_modules=['musicalclasses', 'utils', 'scalesmithy', 'logutils', 'chordquality', 'chordindicator'],
     packages=['scalesmithy_data'],
     package_data={
         'scalesmithy_data': [
