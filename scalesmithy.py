@@ -48,7 +48,7 @@ logger = setup_logger(
 
 from musicalclasses import Scale, Chorder, StradellaBass, ChordLevel, ChordSymbol, MidiPattern
 from utils import drawText, drawCircle, Pos, Brushes, Pens, CircleGraphicsItem, layout_scale_labels, draw_family_mode_table
-from chordindicator import ChordIndicatorOverlay
+from chordindicator import ChordIndicatorLegendDialog, ChordIndicatorOverlay
 
 
 def _in_site_packages(path):
@@ -1080,6 +1080,11 @@ class MainWindow(QMainWindow):
         contactmenu = QAction("Contact", self)
         contactmenu.triggered.connect(self.contact)
         helpmenu.addAction((contactmenu))
+        helpmenu.addSeparator()
+        self.legend_action = QAction("Chord indicator legend…", self)
+        self.legend_action.setEnabled(bool(self.showChordIndicator))
+        self.legend_action.triggered.connect(self.showChordIndicatorLegend)
+        helpmenu.addAction(self.legend_action)
 
 
 
@@ -1430,6 +1435,8 @@ class MainWindow(QMainWindow):
             self.angOffset = float(self.rootPos.value)
             self.showStradella = dlg.showBassChkBox.isChecked()
             self.showChordIndicator = dlg.showIndicatorChkBox.isChecked()
+            if getattr(self, "legend_action", None) is not None:
+                self.legend_action.setEnabled(bool(self.showChordIndicator))
             self.stradella.draw_Stradella( self.primaryScale.noteSemitonePositions, self.showStradella)
             self.drawTitle()
             self.drawChromCircle(centerPt=self.scaleCenterPt)
@@ -1556,6 +1563,15 @@ class MainWindow(QMainWindow):
     def contact(self):
         cont_dialog = ContactDlg()
         cont_dialog.exec()
+
+    def showChordIndicatorLegend(self):
+        dlg = getattr(self, "_legendDlg", None)
+        if dlg is None:
+            dlg = ChordIndicatorLegendDialog(self)
+            self._legendDlg = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def drawCorners(self):
         # Uses self._cornerPm to draw corners
